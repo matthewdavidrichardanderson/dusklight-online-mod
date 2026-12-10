@@ -103,6 +103,22 @@ bool decode_and_enforce(const json& message, const PeerPoseSnapshot* previous,
 
 int main() {
     std::string error;
+    auto dungeonPose = pose_message(1, "semantic_gameplay");
+    dungeonPose["state"]["map_floor"] = -2;
+    PeerPoseSnapshot dungeonPeer;
+    if (!decode_and_enforce(json::from_msgpack(json::to_msgpack(dungeonPose)),
+                            nullptr, dungeonPeer, error) || dungeonPeer.mapFloor != -2) {
+        std::cerr << "basement floor lost in a pose packet: " << error << '\n';
+        return 1;
+    }
+    for (const json& unavailableFloor : {json(nullptr), json(256u), json("B2")}) {
+        dungeonPose["state"]["map_floor"] = unavailableFloor;
+        if (unavailableFloor.is_null()) dungeonPose["state"].erase("map_floor");
+        if (!decode_and_enforce(dungeonPose, nullptr, dungeonPeer, error) || dungeonPeer.mapFloor) {
+            std::cerr << "missing or invalid map floor blocked a usable pose: " << error << '\n';
+            return 1;
+        }
+    }
     PeerPoseSnapshot pose;
 
     using dusklight_online::game::advance_wet_state;

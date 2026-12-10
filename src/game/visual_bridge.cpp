@@ -29,6 +29,8 @@
 #undef private
 
 #include "d/dolzel.h"
+#include "d/d_menu_dmap.h"
+#include "d/d_menu_dmap_map.h"
 #include "d/d_menu_fmap.h"
 #include "d/d_menu_fmap2D.h"
 #include "JSystem/J2DGraph/J2DPicture.h"
@@ -58,7 +60,7 @@ namespace dusklight_online::game {
 
 DEFINE_HOOK(&dDlst_list_c::drawOpaDrawList, OpaqueDrawListHook);
 DEFINE_HOOK_SYMBOL("dMeterMap_c::draw", void(dMeterMap_c*), MeterMapDrawHook);
-DEFINE_HOOK(&dMenuMapCommon_c::drawIcon, FieldMapIconsDrawHook);
+DEFINE_HOOK(&dMenuMapCommon_c::drawIcon, MenuMapIconsDrawHook);
 DEFINE_HOOK_SYMBOL("dusk::ImGuiConsole::PostDraw", void(void*),
                    HostImGuiPostDrawHook);
 // The const qualification of a reference is not part of the calling ABI. The
@@ -98,12 +100,13 @@ struct PlayerColor {
     uint8_t a;
 };
 
-struct MinimapMarker {
+struct MapMarker {
     int room = -1;
     float x = 0.0f;
     float y = 0.0f;
     float z = 0.0f;
     int angleY = 0;
+    std::optional<int8_t> floor;
     PlayerColor color{255, 255, 255, 255};
 };
 
@@ -345,22 +348,23 @@ bool host_projection_is_mirrored() {
     return rightScreen.x < centerScreen.x;
 }
 
-std::vector<MinimapMarker> collect_minimap_markers() {
-    std::vector<MinimapMarker> markers;
+std::vector<MapMarker> collect_stage_map_markers() {
+    std::vector<MapMarker> markers;
     const char* localStage = dComIfGp_getStartStageName();
     if (!sConnected || !sGameplayReady || localStage == nullptr || localStage[0] == '\0') {
         return markers;
     }
     for (const auto& [peerId, pose] : sPoses) {
-        if (!pose.valid || pose.ageTicks > 30 || pose.stage != localStage) continue;
+        if (!pose.valid || pose.ageTicks > 30 || pose.stage != localStage ||
+            pose.room < 0 || pose.room >= 64) continue;
         const PlayerColor color = color_for_peer(peerId);
-        markers.push_back({pose.room, pose.x, pose.y, pose.z, pose.angleY, color});
+        markers.push_back({pose.room, pose.x, pose.y, pose.z, pose.angleY, pose.mapFloor, color});
     }
     // Leave the native yellow local cursor untouched.
     return markers;
 }
 
-Vec transformed_map_pos_for_room(const MinimapMarker& marker) {
+Vec transformed_map_pos_for_room(const MapMarker& marker) {
     BE(Vec) pos;
     pos.x = marker.x;
     pos.y = marker.y;
@@ -370,6 +374,11 @@ Vec transformed_map_pos_for_room(const MinimapMarker& marker) {
         dMapInfo_n::offsetPlus(fileList, &pos);
     }
     return pos;
+}
+
+s16 transformed_map_angle_for_room(const MapMarker& marker) {
+    const auto* room = dStage_roomControl_c::getFileList2(marker.room);
+    return static_cast<s16>(static_cast<s16>(marker.angleY) + (room ? s16(room->field_0x1c) : 0));
 }
 
 bool map_world_to_screen(dMap_c* map, const Vec& mapPos, f32 drawX, f32 drawY, f32 drawW,
@@ -427,7 +436,7 @@ void draw_minimap_arrow(f32 x, f32 y, s16 angleY, const PlayerColor& color, u8 a
 void draw_minimap_markers(dMeterMap_c* meter) {
     dMap_c* map = meter != nullptr ? meter->mMap : nullptr;
     if (map == nullptr || !map->isDraw() || meter->mMapAlpha == 0) return;
-    const auto markers = collect_minimap_markers();
+    const auto markers = collect_stage_map_markers();
     if (markers.empty()) return;
 
     const f32 unscaledTopOffset = map->getTexSizeY() -
@@ -444,21 +453,106 @@ void draw_minimap_markers(dMeterMap_c* meter) {
     const f32 scaleX = drawW / f32(map->mTexSizeX);
     const f32 scaleY = drawH / f32(map->getTexSizeY());
     setup_minimap_gx();
-    for (const MinimapMarker& marker : markers) {
-        if (marker.room < 0 || marker.room >= 64) continue;
+    for (const MapMarker& marker : markers) {
         if (map->isCheckFloor() &&
             dMapInfo_c::calcFloorNo(marker.y, true, marker.room) !=
                 dMapInfo_c::getNowStayFloorNo()) continue;
         f32 x = 0.0f, y = 0.0f;
         if (!map_world_to_screen(map, transformed_map_pos_for_room(marker),
                                  drawX, drawY, drawW, drawH, x, y)) continue;
-        s16 angle = static_cast<s16>(marker.angleY);
-        if (dStage_FileList2_dt_c* fileList = dStage_roomControl_c::getFileList2(marker.room)) {
-            angle += fileList->field_0x1c;
-        }
-        draw_minimap_arrow(x, y, angle, marker.color, meter->mMapAlpha,
+        draw_minimap_arrow(x, y, transformed_map_angle_for_room(marker), marker.color, meter->mMapAlpha,
                            map->getPlayerCursorSize(),
                            host_projection_is_mirrored() ? -scaleX : scaleX, scaleY);
+    }
+}
+
+struct TintedMapIcon {
+    explicit TintedMapIcon(J2DPicture& picture)
+        : picture(picture), black(picture.getBlack()), white(picture.getWhite()),
+          alpha(picture.getAlpha()), rotation(picture.getRotateZ()),
+          rotX(picture.getRotOffsetX()), rotY(picture.getRotOffsetY()) {
+        GXSetTevSwapModeTable(GX_TEV_SWAP1, GX_CH_RED, GX_CH_RED, GX_CH_RED, GX_CH_ALPHA);
+        GXSetTevSwapMode(GX_TEVSTAGE0, GX_TEV_SWAP0, GX_TEV_SWAP1);
+        GXSetTevSwapMode(GX_TEVSTAGE1, GX_TEV_SWAP0, GX_TEV_SWAP1);
+    }
+
+    ~TintedMapIcon() {
+        picture.setBlackWhite(black, white);
+        picture.setAlpha(alpha);
+        picture.rotate(rotX, rotY, ROTATE_Z, rotation);
+        GXSetTevSwapMode(GX_TEVSTAGE0, GX_TEV_SWAP0, GX_TEV_SWAP0);
+        GXSetTevSwapMode(GX_TEVSTAGE1, GX_TEV_SWAP0, GX_TEV_SWAP0);
+    }
+
+    void draw(f32 x, f32 y, f32 width, f32 height, s16 angle, PlayerColor color, u8 opacity) {
+        picture.setBlackWhite(JUtility::TColor(color.r / 4, color.g / 4, color.b / 4, 0),
+                              JUtility::TColor(color.r, color.g, color.b, 255));
+        picture.setAlpha(opacity);
+        picture.rotate(width * 0.5f, height * 0.5f, ROTATE_Z, cM_sht2d(angle));
+        picture.draw(x, y, width, height, false, false, false);
+    }
+
+    J2DPicture& picture;
+    JUtility::TColor black, white;
+    u8 alpha;
+    f32 rotation, rotX, rotY;
+};
+
+std::optional<int> dungeon_marker_floor(const MapMarker& marker) {
+    if (marker.floor) return *marker.floor;
+
+    const int gap = dStage_stagInfo_GetGapLevel(dComIfGp_getStageStagInfo());
+    if (gap <= 0 || marker.y < -128.0f * gap || marker.y >= 128.0f * gap) return std::nullopt;
+    s8 base;
+    f32 upper, lower;
+    dMapInfo_n::getFloorParameter(marker.y, &base, nullptr, &upper, &lower, nullptr);
+    // Older peers send height only. Use the normal midpoint without borrowing
+    // the viewer's current floor when both players are in the same room.
+    int floor = base + (marker.y >= upper ||
+                        (marker.y >= lower && marker.y >= (upper + lower) * 0.5f));
+    if (auto* room = dStage_roomControl_c::getFileList2(marker.room)) {
+        floor = std::min<int>(dStage_FileList2_dt_GetMaxFloorNo(room),
+                              std::max<int>(dStage_FileList2_dt_GetMinFloorNo(room), floor));
+    }
+    return floor;
+}
+
+void draw_dungeon_map_markers(dMenuMapCommon_c* icons, f32 originX, f32 originY, f32 opacity) {
+    const auto* menu = dMenu_Dmap_c::myclass;
+    if (!menu || !menu->mpDrawBg || icons != static_cast<dMenuMapCommon_c*>(menu->mpDrawBg) ||
+        !menu->mMapCtrl || !dComIfGp_getStageStagInfo() || opacity <= 0.0f) return;
+    const auto markers = collect_stage_map_markers();
+    if (markers.empty()) return;
+
+    auto& map = *menu->mMapCtrl;
+    auto* picture = icons->mPictures[ICON_LINK_e];
+    const f32 width = icons->getIconSizeX(ICON_LINK_e);
+    const f32 height = icons->getIconSizeY(ICON_LINK_e);
+    if (!picture || width <= 0.0f || height <= 0.0f) return;
+
+    const int primary = map.getDispFloorNo();
+    const int secondary = map.getDispFloor2No();
+    const f32 blend = std::clamp(map.getMapBlendPer(), 0.0f, 1.0f);
+    TintedMapIcon icon(*picture);
+    for (const MapMarker& marker : markers) {
+        const auto floor = dungeon_marker_floor(marker);
+        if (!floor || *floor < map.getBottomFloorNo() || *floor > map.getTopFloorNo()) continue;
+        const f32 floorOpacity = *floor == primary ? (primary == secondary ? 1.0f : blend) :
+                                 *floor == secondary ? 1.0f - blend : 0.0f;
+        const auto alpha = static_cast<u8>(std::clamp(opacity * floorOpacity, 0.0f, 1.0f) * marker.color.a);
+        if (alpha == 0) continue;
+
+        const Vec pos = transformed_map_pos_for_room(marker);
+        f32 x, y;
+        map.cnvPosTo2Dpos(pos.x, pos.z, &x, &y);
+        if (!std::isfinite(x) || !std::isfinite(y)) continue;
+        x = originX + x - width * 0.5f;
+        s16 angle = transformed_map_angle_for_room(marker);
+        if (sHostMirrorMode) {
+            x = icons->getMirrorCenterPosX(x, width * 0.5f);
+            angle = static_cast<s16>(-angle);
+        }
+        icon.draw(x, originY + y - height * 0.5f, width, height, angle, marker.color, alpha);
     }
 }
 
@@ -564,19 +658,11 @@ void draw_field_map_markers(dMenuMapCommon_c* iconList) {
     const f32 iconWidth = map->getIconSizeX(ICON_LINK_e);
     const f32 iconHeight = map->getIconSizeY(ICON_LINK_e);
     if (iconWidth <= 0.0f || iconHeight <= 0.0f) return;
-    const JUtility::TColor originalBlack = linkIcon->getBlack();
-    const JUtility::TColor originalWhite = linkIcon->getWhite();
-    const u8 originalAlpha = linkIcon->getAlpha();
-    const f32 originalRotation = linkIcon->getRotateZ();
-    const f32 originalRotOffsetX = linkIcon->getRotOffsetX();
-    const f32 originalRotOffsetY = linkIcon->getRotOffsetY();
     // The native icon is yellow. J2DPicture's black/white ramp interpolates
     // each texture channel independently, which turns dark red into brown and
     // cannot shade blue at all. Use the icon's red channel as a shared shading
     // value while retaining both of its original textures and their alpha.
-    GXSetTevSwapModeTable(GX_TEV_SWAP1, GX_CH_RED, GX_CH_RED, GX_CH_RED, GX_CH_ALPHA);
-    GXSetTevSwapMode(GX_TEVSTAGE0, GX_TEV_SWAP0, GX_TEV_SWAP1);
-    GXSetTevSwapMode(GX_TEVSTAGE1, GX_TEV_SWAP0, GX_TEV_SWAP1);
+    TintedMapIcon icon(*linkIcon);
     for (const auto& [peerId, location] : sLocations) {
         int region = -1;
         f32 worldX = 0.0f, worldZ = 0.0f;
@@ -624,20 +710,9 @@ void draw_field_map_markers(dMenuMapCommon_c* iconList) {
         f32 drawX = x - iconWidth * 0.5f;
         if (mirrored) drawX = map->getMirrorCenterPosX(drawX, iconWidth * 0.5f);
         const PlayerColor color = display_color(appearance::peer_color(peerId));
-        const JUtility::TColor dark(color.r / 4, color.g / 4, color.b / 4, 0);
-        const JUtility::TColor light(color.r, color.g, color.b, 255);
-        linkIcon->setBlackWhite(dark, light);
-        linkIcon->setAlpha(255);
-        linkIcon->rotate(iconWidth * 0.5f, iconHeight * 0.5f, ROTATE_Z,
-                         cM_sht2d(mirrored ? static_cast<s16>(-angle) : angle));
-        linkIcon->draw(drawX, y - iconHeight * 0.5f, iconWidth, iconHeight,
-                       false, false, false);
+        icon.draw(drawX, y - iconHeight * 0.5f, iconWidth, iconHeight,
+                  mirrored ? static_cast<s16>(-angle) : angle, color, 255);
     }
-    linkIcon->setBlackWhite(originalBlack, originalWhite);
-    linkIcon->setAlpha(originalAlpha);
-    linkIcon->rotate(originalRotOffsetX, originalRotOffsetY, ROTATE_Z, originalRotation);
-    GXSetTevSwapMode(GX_TEVSTAGE0, GX_TEV_SWAP0, GX_TEV_SWAP0);
-    GXSetTevSwapMode(GX_TEVSTAGE1, GX_TEV_SWAP0, GX_TEV_SWAP0);
 }
 
 NameLabelFontAtlas* get_font_atlas() {
@@ -1950,10 +2025,11 @@ void meter_map_draw_post(ModContext*, void* args, void*, void*) {
     draw_minimap_markers(mods::arg<dMeterMap_c*>(args, 0));
 }
 
-HookAction field_map_icons_draw_pre(ModContext*, void* args, void*, void*) {
-    // The native icon pass draws portals after this callback, keeping them
-    // visible over remote player markers at the same map position.
-    draw_field_map_markers(mods::arg<dMenuMapCommon_c*>(args, 0));
+HookAction menu_map_icons_draw_pre(ModContext*, void* args, void*, void*) {
+    auto* icons = mods::arg<dMenuMapCommon_c*>(args, 0);
+    draw_field_map_markers(icons);
+    draw_dungeon_map_markers(icons, mods::arg<f32>(args, 1), mods::arg<f32>(args, 2),
+                             mods::arg<f32>(args, 3) * mods::arg<f32>(args, 4));
     return HOOK_CONTINUE;
 }
 
@@ -1989,7 +2065,7 @@ ModResult install_visual_hooks(ModError* error) {
         mods::hook::add_post<OpaqueDrawListHook>(&opaque_draw_list_post) != MOD_OK ||
         mods::hook::add_post<HostImGuiPostDrawHook>(&host_imgui_post_draw_post) != MOD_OK ||
         mods::hook::add_post<MeterMapDrawHook>(&meter_map_draw_post) != MOD_OK ||
-        mods::hook::add_pre<FieldMapIconsDrawHook>(&field_map_icons_draw_pre) != MOD_OK) {
+        mods::hook::add_pre<MenuMapIconsDrawHook>(&menu_map_icons_draw_pre) != MOD_OK) {
         uninstall_visual_hooks();
         return mods::set_error(error, MOD_UNAVAILABLE, "Online visual draw hooks are unavailable");
     }
@@ -1999,7 +2075,7 @@ ModResult install_visual_hooks(ModError* error) {
 void uninstall_visual_hooks() {
     mods::hook::uninstall<HostUiEventHook>();
     mods::hook::uninstall<MeterMapDrawHook>();
-    mods::hook::uninstall<FieldMapIconsDrawHook>();
+    mods::hook::uninstall<MenuMapIconsDrawHook>();
     mods::hook::uninstall<HostImGuiPostDrawHook>();
     mods::hook::uninstall<OpaqueDrawListHook>();
     sGetHostContext = nullptr;

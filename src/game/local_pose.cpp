@@ -25,6 +25,7 @@
 #include "d/actor/d_a_spinner.h"
 #include "d/d_com_inf_game.h"
 #include "d/d_item.h"
+#include "d/d_map_path_dmap.h"
 #include "d/d_meter2_info.h"
 #include "f_op/f_op_actor_mng.h"
 #include "f_op/f_op_overlap_mng.h"
@@ -565,6 +566,7 @@ bool build_local_pose(uint32_t sequence, bool manualSyncReady,
     const bool finalGanondorfReady = stageName != nullptr &&
         std::strcmp(stageName, "D_MN09B") == 0 && dComIfGs_isSaveDunSwitch(1);
 
+    const int room = fopAcM_GetRoomNo(player);
     const bool semanticGameplay = visualUnsupportedReasons == 0;
     json state = {
         {"visual_mode", visualUnsupportedReasons == 0 ? "semantic_gameplay" :
@@ -572,7 +574,7 @@ bool build_local_pose(uint32_t sequence, bool manualSyncReady,
         {"visual_unsupported_reasons", visualUnsupportedReasons},
         {"matrix_scope", matrixStreamingEnabled ? "full_body" : "none"},
         {"stage", stageName != nullptr ? stageName : ""},
-        {"room", int(fopAcM_GetRoomNo(player))},
+        {"room", room},
         {"layer", int(dComIfGp_getStartStageLayer())},
         {"x", poseX}, {"y", poseY}, {"z", poseZ},
         {"angle_y", int(player->shape_angle.y)},
@@ -1010,6 +1012,10 @@ bool build_local_pose(uint32_t sequence, bool manualSyncReady,
         }
     }
 
+    if (manualSyncReady && room >= 0 && room == dMapInfo_c::mNowStayRoomNo &&
+        dMapInfo_c::getNowStayFloorNoDecisionFlg()) {
+        state["map_floor"] = static_cast<int>(dMapInfo_c::getNowStayFloorNo());
+    }
     poseMessage = {{"type", "pose"}, {"sequence", sequence}, {"state", std::move(state)}};
     sLastGameplayPose = poseMessage;
     sLastGameplayPoseDiagnostics = diagnostics != nullptr ? *diagnostics : LocalPoseDiagnostics{};

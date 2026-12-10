@@ -713,6 +713,15 @@ bool decode_peer_pose(const json& message, const std::string& peerId,
         if (!std::isfinite(pose.x) || !std::isfinite(pose.y) || !std::isfinite(pose.z)) {
             error = "pose contains non-finite coordinates"; return false;
         }
+        if (const auto floor = state.find("map_floor"); floor != state.end()) {
+            if (floor->is_number_unsigned()) {
+                const auto value = floor->get<uint64_t>();
+                if (value <= INT8_MAX) pose.mapFloor = static_cast<int8_t>(value);
+            } else if (floor->is_number_integer()) {
+                const auto value = floor->get<int64_t>();
+                if (value >= INT8_MIN && value <= INT8_MAX) pose.mapFloor = static_cast<int8_t>(value);
+            }
+        }
         pose.finalGanondorfReady = state.value("final_ganondorf_ready", false);
         pose.procId = state.value("proc_id", 0); pose.procVar0 = state.value("proc_v0", 0);
         pose.procVar1 = state.value("proc_v1", 0); pose.procVar2 = state.value("proc_v2", 0);

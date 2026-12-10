@@ -3,6 +3,7 @@
 #include <array>
 #include <cstddef>
 #include <cstdint>
+#include <optional>
 #include <string>
 #include <vector>
 
@@ -134,6 +135,7 @@ struct PeerPoseSnapshot {
     float y = 0.0f;
     float z = 0.0f;
     int angleY = 0;
+    std::optional<int8_t> mapFloor;
     bool finalGanondorfReady = false;
     int procId = 0;
     int procVar0 = 0;
