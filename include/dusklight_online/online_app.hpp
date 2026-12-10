@@ -54,7 +54,6 @@ private:
         ConfigVarHandle relayCode = 0;
         ConfigVarHandle relayRoom = 0;
         ConfigVarHandle lobbyCode = 0;
-        ConfigVarHandle relayManualHost = 0;
         ConfigVarHandle relayLocal = 0;
         ConfigVarHandle dummyModel = 0;
         ConfigVarHandle nameLabels = 0;
@@ -94,6 +93,7 @@ private:
     std::string renderedVoiceMuteHotkeyText_;
     UiWindowHandle syncWindow_ = 0;
     UiWindowHandle lobbyWindow_ = 0;
+    UiWindowHandle advancedWindow_ = 0;
     UiMenuTabHandle menuTab_ = 0;
     UiStyleHandle overlayStyle_ = 0;
     UiStyleHandle hideActiveModsStyle_ = 0;
@@ -102,7 +102,6 @@ private:
     UiElementHandle windowStatus_ = 0;
     UiElementHandle windowPlayersEmpty_ = 0;
     bool windowPlayersEmptyVisible_ = true;
-    std::array<UiElementHandle, 3> manualHostControls_{};
     enum class ConnectionRole : uint8_t {
         Host,
         Join,
@@ -201,6 +200,8 @@ private:
     void open_voice_window();
     void open_sync_window();
     void open_lobby_window(ConnectionRole role);
+    void open_advanced_window();
+    void connect_cloud_lobby();
     void host_direct();
     void join_direct();
     void host_relay();
@@ -215,8 +216,6 @@ private:
     void notify_lobby_attempt_failure(std::string_view detail);
 
 public:
-    // C service callbacks must be addressable by the descriptor-building
-    // helpers; they immediately recover the owning OnlineApp from user_data.
     static ModResult build_panel(ModContext*, UiElementHandle, void*, ModError*);
     static ModResult update_panel(ModContext*, void*, ModError*);
     static ModResult build_session_tab(ModContext*, UiWindowHandle, UiElementHandle,
@@ -247,7 +246,8 @@ public:
                                     UiElementHandle, void*, ModError*);
     static ModResult build_lobby_tab(ModContext*, UiWindowHandle, UiElementHandle,
                                      UiElementHandle, void*, ModError*);
-    static ModResult update_lobby_window(ModContext*, void*, ModError*);
+    static ModResult build_advanced_tab(ModContext*, UiWindowHandle, UiElementHandle,
+                                        UiElementHandle, void*, ModError*);
     static ModResult build_host_direct_settings(ModContext*, UiElementHandle, void*, ModError*);
     static ModResult build_host_relay_settings(ModContext*, UiElementHandle, void*, ModError*);
     static ModResult build_join_direct_settings(ModContext*, UiElementHandle, void*, ModError*);
@@ -257,6 +257,7 @@ public:
     static void settings_window_closed(ModContext*, UiWindowHandle, void*);
     static void sync_window_closed(ModContext*, UiWindowHandle, void*);
     static void lobby_window_closed(ModContext*, UiWindowHandle, void*);
+    static void advanced_window_closed(ModContext*, UiWindowHandle, void*);
     static void reset_player_options(ModContext*, void*);
     static bool player_colour_locked(ModContext*, void*);
     static bool voice_proximity_range_locked(ModContext*, void*);
@@ -267,6 +268,8 @@ public:
     static void sync_menu_pressed(ModContext*, void*);
     static void host_lobby_pressed(ModContext*, void*);
     static void join_lobby_pressed(ModContext*, void*);
+    static void advanced_pressed(ModContext*, void*);
+    static void connect_cloud_pressed(ModContext*, void*);
     static void menu_selected(ModContext*, void*);
     static void disconnect_pressed(ModContext*, void*);
     static void stop_hosting_pressed(ModContext*, void*);
@@ -293,8 +296,7 @@ public:
     static bool sync_menu_unavailable(ModContext*, void*);
     static bool inline_kick_unavailable(ModContext*, void*);
     static bool session_active(ModContext*, void*);
-    static bool host_inactive(ModContext*, void*);
-    static bool joiner_inactive(ModContext*, void*);
+    static bool session_inactive(ModContext*, void*);
     static bool direct_host_inactive(ModContext*, void*);
     static bool direct_join_inactive(ModContext*, void*);
     static bool relay_host_inactive(ModContext*, void*);

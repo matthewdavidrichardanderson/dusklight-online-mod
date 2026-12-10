@@ -555,9 +555,6 @@ button.online-danger-action:disabled,
 button.online-copy-action:disabled {
     display: none;
 }
-window content pane.online-form-pane > .online-manual-only-hidden {
-    display: none;
-}
 window content pane.online-form-pane > button.online-primary-action:not(:disabled):focus-visible,
 window content pane.online-form-pane > button.online-primary-action:not(:disabled):active,
 window content pane.online-form-pane > button.online-danger-action:not(:disabled):focus-visible,
@@ -919,7 +916,6 @@ void OnlineApp::update() {
             if (!pendingLobbyFailurePrefix_.empty()) {
                 statusMessage_ = "Online error: " + event.detail;
                 notify_lobby_attempt_failure(event.detail);
-                // A failed attempt is terminal, including malformed handshake replies.
                 requestedDisconnectStatus_ = statusMessage_;
                 disconnect();
             } else if (!event.detail.empty()) {
@@ -1088,6 +1084,10 @@ void OnlineApp::shutdown() {
         svc_ui->window_close(mod_ctx, syncWindow_);
         syncWindow_ = 0;
     }
+    if (advancedWindow_ != 0) {
+        svc_ui->window_close(mod_ctx, advancedWindow_);
+        advancedWindow_ = 0;
+    }
     if (lobbyWindow_ != 0) {
         svc_ui->window_close(mod_ctx, lobbyWindow_);
         lobbyWindow_ = 0;
@@ -1194,7 +1194,6 @@ ModResult OnlineApp::register_config(ModError* error) {
     const std::array booleans = {
         BoolVar{"match-outfit-color", true, &config_.matchOutfitColor},
         BoolVar{"relay-local", false, &config_.relayLocal},
-        BoolVar{"relay-manual-host", false, &config_.relayManualHost},
         BoolVar{"remote-model", true, &config_.dummyModel},
         BoolVar{"name-labels", true, &config_.nameLabels},
         BoolVar{"sync-flags", true, &config_.syncFlags},
@@ -1483,7 +1482,6 @@ void OnlineApp::open_lobby_window(ConnectionRole role) {
     tab = UI_TAB_DESC_INIT;
     tab.title = role == ConnectionRole::Host ? "Host lobby" : "Join lobby";
     tab.build = &OnlineApp::build_lobby_tab;
-    tab.update = &OnlineApp::update_lobby_window;
     tab.user_data = this;
     UiWindowDesc desc = UI_WINDOW_DESC_INIT;
     desc.tabs = &tab;
@@ -1492,6 +1490,21 @@ void OnlineApp::open_lobby_window(ConnectionRole role) {
     desc.on_closed = &OnlineApp::lobby_window_closed;
     desc.user_data = this;
     svc_ui->window_push(mod_ctx, &desc, &lobbyWindow_);
+}
+
+void OnlineApp::open_advanced_window() {
+    if (advancedWindow_ != 0) return;
+    UiTabDesc tab = UI_TAB_DESC_INIT;
+    tab.title = "Advanced";
+    tab.build = &OnlineApp::build_advanced_tab;
+    tab.user_data = this;
+    UiWindowDesc desc = UI_WINDOW_DESC_INIT;
+    desc.tabs = &tab;
+    desc.tab_count = 1;
+    desc.rcss = kOnlineWindowRcss;
+    desc.on_closed = &OnlineApp::advanced_window_closed;
+    desc.user_data = this;
+    svc_ui->window_push(mod_ctx, &desc, &advancedWindow_);
 }
 
 void OnlineApp::refresh_manual_peer_choices() {
@@ -1716,30 +1729,33 @@ void OnlineApp::join_direct() {
     }
 }
 
-void OnlineApp::host_relay() {
+void OnlineApp::connect_cloud_lobby() {
+    if (transport_.status().enabled) return;
+    const bool hosting = connectionRole_ == ConnectionRole::Host;
     relayHostIntent_ = false;
-    if (!bool_value(config_.relayManualHost)) {
-        net::CloudRoomConfig cloud;
-        cloud.name = string_value(config_.playerName);
-        cloud.room = string_value(config_.relayRoom);
-        cloud.lobbyCode = string_value(config_.lobbyCode);
-        cloud.serverUrl = kCloudRoomServiceUrl;
-        cloud.createRoom = true;
-        cloud.settings = configured_settings();
-        cloud.wantPuppet = cloud.settings.dummyModel;
-        std::string error;
-        if (!transport_.start_cloud_room(cloud, net::make_sdk_room_channel(), &error)) {
-            statusMessage_ = "Cloud room host failed: " + error;
-            game::push_online_notification(
-                failure_message("Could not create the NAT lobby", error), 5.0f, true);
-        } else {
-            begin_lobby_attempt("Could not create the NAT lobby");
-            relayHostIntent_ = true;
-            activeCode_.clear();
-            statusMessage_ = "Creating NAT lobby via Cloudflare room service";
-        }
+    net::CloudRoomConfig cloud;
+    cloud.name = string_value(config_.playerName);
+    cloud.room = string_value(config_.relayRoom);
+    cloud.lobbyCode = string_value(config_.lobbyCode);
+    cloud.serverUrl = kCloudRoomServiceUrl;
+    cloud.createRoom = hosting;
+    cloud.settings = configured_settings();
+    cloud.wantPuppet = cloud.settings.dummyModel;
+    const char* failure = hosting ? "Could not host the lobby" : "Could not join the lobby";
+    std::string error;
+    if (!transport_.start_cloud_room(cloud, net::make_sdk_room_channel(), &error)) {
+        statusMessage_ = failure_message(failure, error);
+        game::push_online_notification(statusMessage_, 5.0f, true);
         return;
     }
+    begin_lobby_attempt(failure);
+    relayHostIntent_ = hosting;
+    activeCode_.clear();
+    statusMessage_ = hosting ? "Creating Cloudflare lobby" : "Joining Cloudflare lobby";
+}
+
+void OnlineApp::host_relay() {
+    relayHostIntent_ = false;
     net::RelayConfig config;
     config.name = string_value(config_.playerName);
     config.room = string_value(config_.relayRoom);
@@ -1780,27 +1796,6 @@ void OnlineApp::host_relay() {
 
 void OnlineApp::join_relay() {
     relayHostIntent_ = false;
-    if (!bool_value(config_.relayManualHost)) {
-        net::CloudRoomConfig cloud;
-        cloud.name = string_value(config_.playerName);
-        cloud.room = string_value(config_.relayRoom);
-        cloud.lobbyCode = string_value(config_.lobbyCode);
-        cloud.serverUrl = kCloudRoomServiceUrl;
-        cloud.createRoom = false;
-        cloud.settings = configured_settings();
-        cloud.wantPuppet = bool_value(config_.dummyModel, true);
-        std::string error;
-        if (!transport_.start_cloud_room(cloud, net::make_sdk_room_channel(), &error)) {
-            statusMessage_ = "Cloud room join failed: " + error;
-            game::push_online_notification(
-                failure_message("Could not join the NAT lobby", error), 5.0f, true);
-        } else {
-            begin_lobby_attempt("Could not join the NAT lobby");
-            activeCode_.clear();
-            statusMessage_ = "Joining NAT lobby via Cloudflare room service";
-        }
-        return;
-    }
     const std::string code = string_value(config_.relayCode);
     std::string error;
     const auto endpoint = dusk::multiplayer::decode_invite_code(code, &error);
@@ -1926,10 +1921,9 @@ ModResult OnlineApp::build_session_tab(ModContext*, UiWindowHandle, UiElementHan
     svc_ui->pane_add_section(mod_ctx, left, "PLAY");
     add_button(left, "Host lobby", &OnlineApp::host_lobby_pressed, &app);
     add_button(left, "Join lobby", &OnlineApp::join_lobby_pressed, &app);
-    add_button(left, "Stop hosting", &OnlineApp::stop_hosting_pressed, &app,
-               &OnlineApp::host_inactive, nullptr, "online-danger-action");
+    add_button(left, "Advanced", &OnlineApp::advanced_pressed, &app);
     add_button(left, "Disconnect", &OnlineApp::disconnect_pressed, &app,
-               &OnlineApp::joiner_inactive, nullptr, "online-danger-action");
+               &OnlineApp::session_inactive, nullptr, "online-danger-action");
 
     svc_ui->pane_add_section(mod_ctx, left, "Session");
     add_button(left, "Session options", &OnlineApp::settings_pressed, &app);
@@ -2183,28 +2177,37 @@ ModResult OnlineApp::build_sync_tab(ModContext*, UiWindowHandle, UiElementHandle
 ModResult OnlineApp::build_lobby_tab(ModContext*, UiWindowHandle, UiElementHandle left,
                                      UiElementHandle right, void* data, ModError*) {
     auto& app = *static_cast<OnlineApp*>(data);
+    const bool hosting = app.connectionRole_ == ConnectionRole::Host;
+    svc_ui->elem_set_class(mod_ctx, left, "online-form-pane", true);
+    add_form_string(left, "Player name", app.config_.playerName, 32);
+    add_form_string(left, "Lobby name", app.config_.relayRoom, 64);
+    add_form_string(left, "Lobby code", app.config_.lobbyCode, 128);
+    add_button(left, hosting ? "Host lobby" : "Join lobby", &OnlineApp::connect_cloud_pressed,
+               &app, &OnlineApp::session_active, nullptr, "online-primary-action");
+    svc_ui->pane_add_section(mod_ctx, right, "Cloudflare lobby");
+    svc_ui->pane_add_text(mod_ctx, right,
+        hosting ? "Choose a lobby code of 6 to 128 characters. Share the lobby name and code with your players."
+                : "Enter the exact lobby name and code shared by your host.",
+        nullptr);
+    return MOD_OK;
+}
+
+ModResult OnlineApp::build_advanced_tab(ModContext*, UiWindowHandle, UiElementHandle left,
+                                        UiElementHandle right, void* data, ModError*) {
     svc_ui->elem_set_class(mod_ctx, left, "online-lobby-choice-pane", true);
-    svc_ui->pane_add_section(mod_ctx, left,
-                             app.connectionRole_ == ConnectionRole::Host ? "Host lobby" :
-                                                                         "Join lobby");
-    UiGroupDesc direct = UI_GROUP_DESC_INIT;
-    direct.label = "Direct";
-    direct.build = app.connectionRole_ == ConnectionRole::Host ?
-                       &OnlineApp::build_host_direct_settings :
-                       &OnlineApp::build_join_direct_settings;
-    direct.user_data = &app;
-    svc_ui->pane_add_group(mod_ctx, left, right, &direct, nullptr);
-
-    UiGroupDesc relay = UI_GROUP_DESC_INIT;
-    relay.label = "NAT/Relay";
-    relay.build = app.connectionRole_ == ConnectionRole::Host ?
-                      &OnlineApp::build_host_relay_settings :
-                      &OnlineApp::build_join_relay_settings;
-    relay.user_data = &app;
-    svc_ui->pane_add_group(mod_ctx, left, right, &relay, nullptr);
-
-    svc_ui->pane_add_section(mod_ctx, right, "Connection settings");
-    svc_ui->pane_add_text(mod_ctx, right, "Select Direct or NAT/Relay to configure it.", nullptr);
+    const auto add_connection = [left, right, data](const char* label, UiGroupBuildFn build) {
+        UiGroupDesc group = UI_GROUP_DESC_INIT;
+        group.label = label;
+        group.build = build;
+        group.user_data = data;
+        svc_ui->pane_add_group(mod_ctx, left, right, &group, nullptr);
+    };
+    svc_ui->pane_add_section(mod_ctx, left, "Direct");
+    add_connection("Host direct lobby", &OnlineApp::build_host_direct_settings);
+    add_connection("Join direct lobby", &OnlineApp::build_join_direct_settings);
+    svc_ui->pane_add_section(mod_ctx, left, "Self-hosted NAT/Relay");
+    add_connection("Host relay lobby", &OnlineApp::build_host_relay_settings);
+    add_connection("Join relay lobby", &OnlineApp::build_join_relay_settings);
     return MOD_OK;
 }
 
@@ -2240,12 +2243,11 @@ ModResult OnlineApp::build_host_direct_settings(ModContext*, UiElementHandle pan
 ModResult OnlineApp::build_host_relay_settings(ModContext*, UiElementHandle pane, void* data,
                                                ModError*) {
     auto& app = *static_cast<OnlineApp*>(data);
-    app.manualHostControls_ = {};
     svc_ui->elem_set_class(mod_ctx, pane, "online-form-pane", true);
-    svc_ui->pane_add_section(mod_ctx, pane, "NAT/Relay settings");
-    add_button(pane, "Host NAT/Relay lobby", &OnlineApp::host_relay_pressed, &app,
+    svc_ui->pane_add_section(mod_ctx, pane, "Self-hosted NAT/Relay");
+    add_button(pane, "Host relay lobby", &OnlineApp::host_relay_pressed, &app,
                &OnlineApp::session_active, nullptr, "online-primary-action", nullptr,
-               "<p>Use Cloudflare for room discovery and direct NAT traversal. Manual host uses your own relay.</p>");
+               "<p>Create a lobby on your manually hosted relay.</p>");
     add_button(pane, "Stop hosting", &OnlineApp::stop_hosting_pressed, &app,
                &OnlineApp::relay_host_inactive, nullptr, "online-danger-action", nullptr,
                "<p>Close the current NAT/Relay lobby and disconnect every guest.</p>");
@@ -2255,25 +2257,18 @@ ModResult OnlineApp::build_host_relay_settings(ModContext*, UiElementHandle pane
                     "<p>The lobby name guests must enter to find your session.</p>");
     add_form_string(pane, "Lobby code", app.config_.lobbyCode, 128, "online-half-field",
                     "<p>Required: 6-128 characters. Share it with guests; do not reuse an account password.</p>");
-    add_bound_control(pane, UI_CONTROL_TOGGLE, "Manual host",
-                      app.config_.relayManualHost, 0, 0, 1, 0, nullptr, nullptr,
-                      "online-wide-control", nullptr,
-                      "<p>Off: Cloudflare room discovery, direct connections only. On: your own relay with a TP1 code.</p>");
-    app.manualHostControls_[0] = add_bound_control(
+    add_bound_control(
         pane, UI_CONTROL_TOGGLE, "Use relay on this PC", app.config_.relayLocal,
         0, 0, 1, 0, nullptr, nullptr, "online-wide-control", nullptr,
         "<p>Run the manual relay locally instead of using the server in the TP1 code.</p>");
-    app.manualHostControls_[1] = add_code_control(
-        pane, "NAT/Relay code", &OnlineApp::relay_code_get,
+    add_code_control(
+        pane, "Relay code", &OnlineApp::relay_code_get,
         &OnlineApp::relay_code_set, &app,
         "<p>The TP1 code for the manually hosted relay.</p>");
-    app.manualHostControls_[2] = add_button(
-        pane, "Copy", &OnlineApp::copy_relay_code_pressed, &app, nullptr, nullptr,
+    add_button(
+        pane, "Copy relay code", &OnlineApp::copy_relay_code_pressed, &app, nullptr, nullptr,
         "online-copy-action", nullptr,
         "<p>Copy the manual relay code to the clipboard.</p>");
-    const bool manual = app.bool_value(app.config_.relayManualHost);
-    for (auto handle : app.manualHostControls_)
-        if (handle) svc_ui->elem_set_class(mod_ctx, handle, "online-manual-only-hidden", !manual);
     return MOD_OK;
 }
 
@@ -2302,12 +2297,11 @@ ModResult OnlineApp::build_join_direct_settings(ModContext*, UiElementHandle pan
 ModResult OnlineApp::build_join_relay_settings(ModContext*, UiElementHandle pane, void* data,
                                                ModError*) {
     auto& app = *static_cast<OnlineApp*>(data);
-    app.manualHostControls_ = {};
     svc_ui->elem_set_class(mod_ctx, pane, "online-form-pane", true);
-    svc_ui->pane_add_section(mod_ctx, pane, "NAT/Relay settings");
-    add_button(pane, "Join NAT/Relay lobby", &OnlineApp::join_relay_pressed, &app,
+    svc_ui->pane_add_section(mod_ctx, pane, "Self-hosted NAT/Relay");
+    add_button(pane, "Join relay lobby", &OnlineApp::join_relay_pressed, &app,
                &OnlineApp::session_active, nullptr, "online-primary-action", nullptr,
-               "<p>Use Cloudflare for room discovery and direct NAT traversal. Manual host uses the host's relay.</p>");
+               "<p>Join a lobby on a manually hosted relay.</p>");
     add_button(pane, "Disconnect", &OnlineApp::disconnect_pressed, &app,
                &OnlineApp::relay_join_inactive, nullptr, "online-danger-action", nullptr,
                "<p>Leave the current NAT/Relay lobby.</p>");
@@ -2317,25 +2311,18 @@ ModResult OnlineApp::build_join_relay_settings(ModContext*, UiElementHandle pane
                     "<p>The exact lobby name supplied by the host.</p>");
     add_form_string(pane, "Lobby code", app.config_.lobbyCode, 128, "online-half-field",
                     "<p>The 6-128 character code supplied by the host.</p>");
-    add_bound_control(pane, UI_CONTROL_TOGGLE, "Manual host",
-                      app.config_.relayManualHost, 0, 0, 1, 0, nullptr, nullptr,
-                      "online-wide-control", nullptr,
-                      "<p>Off: Cloudflare room discovery, direct connections only. On: connect through the host's own relay.</p>");
-    app.manualHostControls_[0] = add_bound_control(
+    add_bound_control(
         pane, UI_CONTROL_TOGGLE, "Use relay on this PC", app.config_.relayLocal,
         0, 0, 1, 0, nullptr, nullptr, "online-wide-control", nullptr,
         "<p>Connect through a manually hosted relay service running on this PC.</p>");
-    app.manualHostControls_[1] = add_code_control(
-        pane, "NAT/Relay code", &OnlineApp::relay_code_get,
+    add_code_control(
+        pane, "Relay code", &OnlineApp::relay_code_get,
         &OnlineApp::relay_code_set, &app,
         "<p>The TP1 code for the host's manually hosted relay.</p>");
-    app.manualHostControls_[2] = add_button(
-        pane, "Paste", &OnlineApp::paste_relay_code_pressed, &app, nullptr, nullptr,
+    add_button(
+        pane, "Paste relay code", &OnlineApp::paste_relay_code_pressed, &app, nullptr, nullptr,
         "online-copy-action", nullptr,
         "<p>Paste the manual relay code from the clipboard.</p>");
-    const bool manual = app.bool_value(app.config_.relayManualHost);
-    for (auto handle : app.manualHostControls_)
-        if (handle) svc_ui->elem_set_class(mod_ctx, handle, "online-manual-only-hidden", !manual);
     return MOD_OK;
 }
 
@@ -2824,23 +2811,11 @@ ModResult OnlineApp::update_window(ModContext*, void* data, ModError*) {
         const std::string status = app.dashboard_rml();
         if (status != app.windowRenderedStatus_ &&
             svc_ui->elem_set_rml(mod_ctx, app.windowStatus_, status.c_str()) != MOD_OK) {
-            // A tab rebuild invalidates every element handle from its prior
-            // generation. Stop immediately if the host rebuilt underneath us.
             app.windowStatus_ = 0;
             app.windowPlayersEmpty_ = 0;
             for (auto& slot : app.inlineKickRows_) slot = {};
         }
         app.windowRenderedStatus_ = status;
-    }
-    return MOD_OK;
-}
-
-ModResult OnlineApp::update_lobby_window(ModContext*, void* data, ModError*) {
-    auto& app = *static_cast<OnlineApp*>(data);
-    const bool manual = app.bool_value(app.config_.relayManualHost);
-    for (auto& handle : app.manualHostControls_) {
-        if (handle && svc_ui->elem_set_class(mod_ctx, handle,
-            "online-manual-only-hidden", !manual) != MOD_OK) handle = 0;
     }
     return MOD_OK;
 }
@@ -2854,7 +2829,6 @@ void OnlineApp::window_closed(ModContext*, UiWindowHandle, void* data) {
     app.manualPeerButtonElements_.clear();
     app.manualSyncFlagsButton_ = 0;
     app.manualSyncWarpButton_ = 0;
-    app.manualHostControls_ = {};
 }
 
 void OnlineApp::settings_window_closed(ModContext*, UiWindowHandle, void* data) {
@@ -2870,9 +2844,11 @@ void OnlineApp::sync_window_closed(ModContext*, UiWindowHandle, void* data) {
 }
 
 void OnlineApp::lobby_window_closed(ModContext*, UiWindowHandle, void* data) {
-    auto& app = *static_cast<OnlineApp*>(data);
-    app.lobbyWindow_ = 0;
-    app.manualHostControls_ = {};
+    static_cast<OnlineApp*>(data)->lobbyWindow_ = 0;
+}
+
+void OnlineApp::advanced_window_closed(ModContext*, UiWindowHandle, void* data) {
+    static_cast<OnlineApp*>(data)->advancedWindow_ = 0;
 }
 
 bool OnlineApp::player_colour_locked(ModContext*, void* data) {
@@ -2914,6 +2890,12 @@ void OnlineApp::host_lobby_pressed(ModContext*, void* data) {
 void OnlineApp::join_lobby_pressed(ModContext*, void* data) {
     static_cast<OnlineApp*>(data)->open_lobby_window(ConnectionRole::Join);
 }
+void OnlineApp::advanced_pressed(ModContext*, void* data) {
+    static_cast<OnlineApp*>(data)->open_advanced_window();
+}
+void OnlineApp::connect_cloud_pressed(ModContext*, void* data) {
+    static_cast<OnlineApp*>(data)->connect_cloud_lobby();
+}
 void OnlineApp::menu_selected(ModContext*, void* data) { static_cast<OnlineApp*>(data)->open_window(); }
 void OnlineApp::disconnect_pressed(ModContext*, void* data) { static_cast<OnlineApp*>(data)->disconnect(); }
 void OnlineApp::stop_hosting_pressed(ModContext*, void* data) {
@@ -2953,7 +2935,9 @@ void OnlineApp::relay_code_set(ModContext*, void* data, const UiControlValue* va
 }
 void OnlineApp::copy_direct_code_pressed(ModContext*, void* data) {
     auto& app = *static_cast<OnlineApp*>(data);
-    const std::string code = !app.activeCode_.empty() ? app.activeCode_ :
+    const net::Status status = app.transport_.status();
+    const std::string code = status.enabled && status.mode == net::Mode::DirectHost &&
+        !app.activeCode_.empty() ? app.activeCode_ :
         app.string_value(app.config_.directInvite);
     const bool copied = write_clipboard(code);
     push_clipboard_toast(copied ? "Direct invite code copied" :
@@ -2971,7 +2955,9 @@ void OnlineApp::paste_direct_code_pressed(ModContext*, void* data) {
 }
 void OnlineApp::copy_relay_code_pressed(ModContext*, void* data) {
     auto& app = *static_cast<OnlineApp*>(data);
-    const std::string code = !app.activeCode_.empty() ? app.activeCode_ :
+    const net::Status status = app.transport_.status();
+    const std::string code = status.enabled && status.mode == net::Mode::Relay &&
+        !app.activeCode_.empty() ? app.activeCode_ :
         app.string_value(app.config_.relayCode);
     const bool copied = write_clipboard(code);
     push_clipboard_toast(copied ? "Relay code copied" :
@@ -3064,18 +3050,8 @@ bool OnlineApp::inline_kick_unavailable(ModContext*, void* data) {
 bool OnlineApp::session_active(ModContext*, void* data) {
     return static_cast<OnlineApp*>(data)->transport_.status().enabled;
 }
-bool OnlineApp::host_inactive(ModContext*, void* data) {
-    auto& app = *static_cast<OnlineApp*>(data);
-    const net::Status status = app.transport_.status();
-    return !status.enabled ||
-        (status.mode != net::Mode::DirectHost &&
-         !(net::is_room_mode(status.mode) && (app.relayHostIntent_ || status.isOwner)));
-}
-bool OnlineApp::joiner_inactive(ModContext*, void* data) {
-    auto& app = *static_cast<OnlineApp*>(data);
-    const net::Status status = app.transport_.status();
-    return !status.enabled || status.mode == net::Mode::DirectHost ||
-        (net::is_room_mode(status.mode) && (app.relayHostIntent_ || status.isOwner));
+bool OnlineApp::session_inactive(ModContext*, void* data) {
+    return !static_cast<OnlineApp*>(data)->transport_.status().enabled;
 }
 bool OnlineApp::direct_host_inactive(ModContext*, void* data) {
     const net::Status status = static_cast<OnlineApp*>(data)->transport_.status();
@@ -3088,13 +3064,13 @@ bool OnlineApp::direct_join_inactive(ModContext*, void* data) {
 bool OnlineApp::relay_host_inactive(ModContext*, void* data) {
     auto& app = *static_cast<OnlineApp*>(data);
     const net::Status status = app.transport_.status();
-    return !status.enabled || !net::is_room_mode(status.mode) ||
+    return !status.enabled || status.mode != net::Mode::Relay ||
         (!app.relayHostIntent_ && !status.isOwner);
 }
 bool OnlineApp::relay_join_inactive(ModContext*, void* data) {
     auto& app = *static_cast<OnlineApp*>(data);
     const net::Status status = app.transport_.status();
-    return !status.enabled || !net::is_room_mode(status.mode) ||
+    return !status.enabled || status.mode != net::Mode::Relay ||
         app.relayHostIntent_ || status.isOwner;
 }
 bool OnlineApp::room_setting_locked(ModContext*, void* data) {
