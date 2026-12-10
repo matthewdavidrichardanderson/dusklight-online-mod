@@ -92,7 +92,6 @@ private:
     UiElementHandle voiceMuteHotkeyText_ = 0;
     std::string renderedVoiceMuteHotkeyText_;
     UiWindowHandle syncWindow_ = 0;
-    UiWindowHandle lobbyWindow_ = 0;
     UiWindowHandle advancedWindow_ = 0;
     UiMenuTabHandle menuTab_ = 0;
     UiStyleHandle overlayStyle_ = 0;
@@ -105,7 +104,7 @@ private:
     enum class ConnectionRole : uint8_t {
         Host,
         Join,
-    } connectionRole_ = ConnectionRole::Host;
+    };
     std::string panelRenderedStatus_;
     std::string windowRenderedStatus_;
     std::string directCodeDisplay_;
@@ -199,9 +198,8 @@ private:
     void commit_speedrun_start();
     void open_voice_window();
     void open_sync_window();
-    void open_lobby_window(ConnectionRole role);
     void open_advanced_window();
-    void connect_cloud_lobby();
+    void connect_cloud_lobby(ConnectionRole role);
     void host_direct();
     void join_direct();
     void host_relay();
@@ -244,8 +242,9 @@ public:
                                         UiElementHandle, void*, ModError*);
     static ModResult build_sync_tab(ModContext*, UiWindowHandle, UiElementHandle,
                                     UiElementHandle, void*, ModError*);
-    static ModResult build_lobby_tab(ModContext*, UiWindowHandle, UiElementHandle,
-                                     UiElementHandle, void*, ModError*);
+    static ModResult build_lobby_status(ModContext*, UiElementHandle, void*, ModError*);
+    template <ConnectionRole Role>
+    static ModResult build_cloud_lobby_settings(ModContext*, UiElementHandle, void*, ModError*);
     static ModResult build_advanced_tab(ModContext*, UiWindowHandle, UiElementHandle,
                                         UiElementHandle, void*, ModError*);
     static ModResult build_host_direct_settings(ModContext*, UiElementHandle, void*, ModError*);
@@ -256,7 +255,6 @@ public:
     static void window_closed(ModContext*, UiWindowHandle, void*);
     static void settings_window_closed(ModContext*, UiWindowHandle, void*);
     static void sync_window_closed(ModContext*, UiWindowHandle, void*);
-    static void lobby_window_closed(ModContext*, UiWindowHandle, void*);
     static void advanced_window_closed(ModContext*, UiWindowHandle, void*);
     static void reset_player_options(ModContext*, void*);
     static bool player_colour_locked(ModContext*, void*);
@@ -266,10 +264,7 @@ public:
     static void open_pressed(ModContext*, void*);
     static void settings_pressed(ModContext*, void*);
     static void sync_menu_pressed(ModContext*, void*);
-    static void host_lobby_pressed(ModContext*, void*);
-    static void join_lobby_pressed(ModContext*, void*);
     static void advanced_pressed(ModContext*, void*);
-    static void connect_cloud_pressed(ModContext*, void*);
     static void menu_selected(ModContext*, void*);
     static void disconnect_pressed(ModContext*, void*);
     static void stop_hosting_pressed(ModContext*, void*);
