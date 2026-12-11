@@ -33,6 +33,8 @@ struct Broker {
     int roomSettingsMessages = 0;
     bool forwardIce = true;
     bool resumeEnabled = false;
+    bool relistEnabled = false;
+    bool rejectResume = false;
     std::map<std::string, json> suspended;
     json resumePatch = json::object();
     int kickRequests = 0;
@@ -96,6 +98,15 @@ public:
         events.clear();
         id.clear();
     }
+    void abandon() override {
+        if (active && !id.empty()) {
+            broker.suspended[id] = {{"name", name}, {"token", token}};
+            broker.members.erase(id);
+        }
+        active = false;
+        events.clear();
+        id.clear();
+    }
     void push(const json& value) {
         const auto wire = cipher->seal(value.dump());
         if (wire.empty()) throw std::runtime_error("invalid encrypted cloud reply");
@@ -139,7 +150,7 @@ void Broker::accept(Channel& channel, const json& message) {
         if (message.contains("resume_token")) {
             const auto id = message.value("resume_client_id", "");
             auto old = suspended.find(id);
-            if (!resumeEnabled || old == suspended.end() ||
+            if (!resumeEnabled || rejectResume || old == suspended.end() ||
                 old->second.value("token", "") != message.value("resume_token", "")) {
                 channel.push({{"type", "error"}, {"error", "resume_rejected"}}); return;
             }
@@ -171,7 +182,7 @@ void Broker::accept(Channel& channel, const json& message) {
         members[channel.id] = &channel;
         channel.token = resumeEnabled ? auth::hex(auth::lobby_verifier(channel.id, "test", "")) : "";
         channel.push({{"type", "welcome"}, {"protocol_version", 5},
-            {"resume_token", channel.token},
+            {"resume_token", channel.token}, {"room_relist", relistEnabled},
             {"mesh_key", "fe28b9c93a34c10c697a962e10c70bd32a491f83a6c42d85ef317789663340bf"},
             {"client_id", channel.id},
             {"owner_client_id", owner}, {"peers", peers},
@@ -405,6 +416,117 @@ void check_room_recovery(CloudRoomConfig configuration) {
     std::cout << "room recovery: ordered gameplay preserved, identity stable, unsafe/expired recovery visible\n";
 }
 
+void check_gameplay_after_room_loss(CloudRoomConfig configuration, bool timeout, bool relist = false) {
+    Broker broker;
+    broker.resumeEnabled = true;
+    broker.relistEnabled = relist;
+    Transport host, guest;
+    auto a = std::make_unique<Channel>(broker), b = std::make_unique<Channel>(broker);
+    auto* hostWire = a.get(); auto* guestWire = b.get();
+    configuration.createRoom = true;
+    if (!host.start_cloud_room(configuration, std::move(a))) fail("room-loss host start");
+    configuration.createRoom = false;
+    if (!guest.start_cloud_room(configuration, std::move(b))) fail("room-loss guest start");
+    auto tick = [&] { host.tick(); guest.tick(); std::this_thread::sleep_for(std::chrono::milliseconds(2)); };
+    auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(10);
+    while (std::chrono::steady_clock::now() < deadline &&
+           (host.status().natPeerCount != 1 || guest.status().natPeerCount != 1)) tick();
+    if (host.status().natPeerCount != 1 || guest.status().natPeerCount != 1) fail("room-loss ICE setup");
+    const auto hostId = host.status().clientId, guestId = guest.status().clientId;
+    uint64_t hostEpoch = 0, guestEpoch = 0;
+    while (host.has_events()) hostEpoch = host.pop_event().ingress.epoch;
+    while (guest.has_events()) guestEpoch = guest.pop_event().ingress.epoch;
+
+    hostWire->drop(); guestWire->drop();
+    if (relist) broker.rejectResume = true;
+    else broker.suspended.clear();
+    tick();
+    hostWire->holdPoll = guestWire->holdPoll = timeout;
+    deadline = std::chrono::steady_clock::now() + std::chrono::seconds(10);
+    while (std::chrono::steady_clock::now() < deadline &&
+           (!host.status().cloudRoomUnavailable || !guest.status().cloudRoomUnavailable)) tick();
+    if (!host.status().cloudRoomUnavailable || !guest.status().cloudRoomUnavailable ||
+        host.status().clientId != hostId || guest.status().clientId != guestId ||
+        !host.status().welcomed || !guest.status().welcomed || hostWire->active || guestWire->active)
+        fail("room loss did not preserve the established session");
+    if (host.kick_peer(guestId) || host.publish_room_settings(RoomSettings{}) || broker.kickRequests != 0 ||
+        broker.roomSettingsMessages != 0) fail("lobby controls remained available without a room");
+
+    const json message = {{"type", "chat"}, {"text", "room gone"}};
+    if (!host.send(message) || !guest.send_to(hostId, message)) fail("gameplay send refused after room loss");
+    auto drain = [](Transport& transport, uint64_t epoch) {
+        bool received = false;
+        while (transport.has_events()) {
+            const auto event = transport.pop_event();
+            if (event.kind == EventKind::Disconnected || event.kind == EventKind::Connected ||
+                event.kind == EventKind::PeerLeft || event.kind == EventKind::PeerJoined ||
+                event.ingress.epoch != epoch) {
+                std::cerr << "room-loss event " << static_cast<int>(event.kind)
+                          << " epoch=" << event.ingress.epoch << " expected=" << epoch
+                          << " detail=" << event.detail << " status=" << transport.status().error << '\n';
+                fail("room loss reset the gameplay session");
+            }
+            if (event.kind == EventKind::Message && event.message.value("text", "") == "room gone") received = true;
+        }
+        return received;
+    };
+    bool hostReceived = false, guestReceived = false;
+    deadline = std::chrono::steady_clock::now() + std::chrono::seconds(3);
+    while (std::chrono::steady_clock::now() < deadline && !(hostReceived && guestReceived)) {
+        tick();
+        hostReceived |= drain(host, hostEpoch);
+        guestReceived |= drain(guest, guestEpoch);
+    }
+    if (!hostReceived || !guestReceived || broker.gameplayForwardingAttempt)
+        fail("direct gameplay did not continue after room loss");
+    if (relist) {
+        broker.attack = Broker::Attack::Tamper;
+        const size_t attempts = broker.urls.size();
+        deadline = std::chrono::steady_clock::now() + std::chrono::seconds(8);
+        while (std::chrono::steady_clock::now() < deadline && broker.urls.size() < attempts + 2) {
+            tick(); drain(host, hostEpoch); drain(guest, guestEpoch);
+        }
+        if (broker.urls.size() < attempts + 2 || !host.status().cloudRoomUnavailable ||
+            !guest.status().cloudRoomUnavailable || hostWire->active || guestWire->active)
+            fail("invalid encrypted recovery disturbed direct gameplay");
+        broker.attack = Broker::Attack::None;
+        broker.rejectResume = false;
+        deadline = std::chrono::steady_clock::now() + std::chrono::seconds(8);
+        while (std::chrono::steady_clock::now() < deadline &&
+               (host.status().cloudRoomUnavailable || guest.status().cloudRoomUnavailable)) {
+            tick(); drain(host, hostEpoch); drain(guest, guestEpoch);
+        }
+        if (host.status().cloudRoomUnavailable || guest.status().cloudRoomUnavailable ||
+            host.status().clientId != hostId || guest.status().clientId != guestId ||
+            !hostWire->active || !guestWire->active)
+            fail("online room was not relisted on the original live gameplay session");
+        Transport newcomer;
+        configuration.name = "New player after relist";
+        if (!newcomer.start_cloud_room(configuration, std::make_unique<Channel>(broker)))
+            fail("newcomer failed to start after relist");
+        deadline = std::chrono::steady_clock::now() + std::chrono::seconds(8);
+        while (std::chrono::steady_clock::now() < deadline && newcomer.status().natPeerCount != 2) {
+            tick(); newcomer.tick();
+        }
+        if (newcomer.status().natPeerCount != 2 ||
+            newcomer.status().ownerClientId != hostId)
+            fail("newcomer did not join the relisted gameplay session");
+        host.disconnect();
+        deadline = std::chrono::steady_clock::now() + std::chrono::seconds(5);
+        while (std::chrono::steady_clock::now() < deadline &&
+               (!guest.status().isOwner || newcomer.status().ownerClientId != guestId ||
+                newcomer.status().natPeerCount != 1)) {
+            guest.tick(); newcomer.tick(); std::this_thread::sleep_for(std::chrono::milliseconds(2));
+        }
+        if (!guest.status().isOwner || newcomer.status().ownerClientId != guestId ||
+            guest.status().clientId != guestId || newcomer.status().natPeerCount != 1)
+            fail("Worker did not hand off the relisted room after the actual host left");
+    }
+    host.disconnect(); guest.disconnect();
+    if (host.status().cloudRoomUnavailable || guest.status().cloudRoomUnavailable)
+        fail("leaving did not clear room availability state");
+}
+
 }  // namespace
 
 int main() {
@@ -423,6 +545,9 @@ int main() {
     configuration.settings.voiceProximityRange = 125;
     check_security(configuration);
     check_room_recovery(configuration);
+    check_gameplay_after_room_loss(configuration, false);
+    check_gameplay_after_room_loss(configuration, true);
+    check_gameplay_after_room_loss(configuration, false, true);
     std::string error;
     if (!host.start_cloud_room(configuration, std::make_unique<Channel>(broker), &error))
         fail(error.c_str());

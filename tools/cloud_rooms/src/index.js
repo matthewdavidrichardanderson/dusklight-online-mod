@@ -8,6 +8,7 @@ const MAX_SIGNAL_BYTES = 12 * 1024;
 const HELLO_TIMEOUT_MS = 15_000;
 const SETTINGS_TIMEOUT_MS = 30_000;
 const RESUME_GRACE_MS = 12_000;
+const RELIST_GRACE_MS = 10 * 60_000;
 const ROOM_NAME = /^[A-Za-z0-9 _-]{1,64}$/;
 const CLIENT_NAME = /^[^\x00-\x1f\x7f]{1,32}$/;
 const CLIENT_ID = /^client_[1-9][0-9]{0,19}$/;
@@ -99,6 +100,7 @@ function capabilities(message) {
     semantic_visual_v1: value?.semantic_visual_v1 === true,
     semantic_snapshot_delta_v1: value?.semantic_snapshot_delta_v1 === true,
     room_resume_v1: value?.room_resume_v1 === true,
+    room_relist_v1: value?.room_resume_v1 === true && value?.room_relist_v1 === true,
   };
 }
 
@@ -154,13 +156,23 @@ function equalHash(a, b) {
   return difference === 0;
 }
 
-function newClientId(state) {
+function newClientId(state, reserved) {
   for (let attempt = 0; attempt < 16; attempt++) {
     const number = crypto.getRandomValues(new Uint32Array(2));
     const id = `client_${((BigInt(number[0]) << 32n) | BigInt(number[1])) || 1n}`;
-    if (!member(state, id)) return id;
+    if (!member(state, id) && !reserved?.[id]) return id;
   }
   throw new Error("Could not allocate a unique client ID");
+}
+
+async function resumeTokenHash(token) {
+  return Array.from(new Uint8Array(await crypto.subtle.digest("SHA-256", token)));
+}
+
+function matchesResumeToken(info, token, hash) {
+  if (info?.resumeTokenHash) return equalHash(info.resumeTokenHash, hash);
+  const stored = hexBytes(info?.resumeToken, 32);
+  return stored !== null && equalHash(Array.from(stored), Array.from(token));
 }
 
 function error(ws, reason, fatal = false) {
@@ -255,15 +267,42 @@ export class Room {
       ...Object.values(this.room?.suspended ?? {})];
   }
 
+  async reconcileRoomSockets(now) {
+    const room = this.room;
+    if (!room || room.pending || !room.relistMembers ||
+        Object.keys(room.relistMembers).length < 2) return;
+    const active = new Set(joined(this.state).map(ws => attachment(ws).id));
+    const expected = Object.values(room.relistMembers);
+    if (expected.some(info => !info.capabilities.room_relist_v1) ||
+        this.roster().some(info => !room.relistMembers[info.id])) return;
+    room.suspended ??= {};
+    let changed = false;
+    if (!active.size && !room.relistUntil) {
+      room.relistUntil = now + RELIST_GRACE_MS;
+      for (const info of expected)
+        room.suspended[info.id] = { ...info, expires: room.relistUntil };
+      changed = true;
+    } else {
+      for (const info of expected) {
+        if (!active.has(info.id) && !room.suspended[info.id]) {
+          room.suspended[info.id] = { ...info, expires: now + RESUME_GRACE_MS };
+          changed = true;
+        }
+      }
+    }
+    if (changed) await this.state.storage.put("room", room);
+  }
+
   async resume(ws, message) {
-    const token = message.resume_token;
-    if (!hexBytes(token, 32) || this.room?.pending) {
+    const token = hexBytes(message.resume_token, 32);
+    const id = message.resume_client_id;
+    if (!token || typeof id !== "string" || !CLIENT_ID.test(id) || this.room?.pending) {
       error(ws, "resume_rejected", true); return;
     }
-    const active = joined(this.state).find(other => attachment(other).resumeToken === token);
-    const own = active ? attachment(active) :
-      Object.values(this.room?.suspended ?? {}).find(info => info.resumeToken === token && info.expires > Date.now());
-    if (!own || own.id !== message.resume_client_id) {
+    const active = member(this.state, id);
+    const own = active ? attachment(active) : this.room?.suspended?.[id];
+    if ((!active && !(own?.expires > Date.now())) ||
+        !matchesResumeToken(own, token, await resumeTokenHash(token))) {
       error(ws, "resume_rejected", true); return;
     }
     const fresh = attachment(ws);
@@ -274,7 +313,13 @@ export class Room {
       close(active, 4003, "room socket replaced");
     }
     delete (this.room.suspended ?? {})[own.id];
-    ws.serializeAttachment({ ...own, joined: true, secure: fresh.secure, closing: false,
+    if (this.room.relistUntil) {
+      for (const info of Object.values(this.room.suspended))
+        info.expires = Math.min(info.expires, Date.now() + RESUME_GRACE_MS);
+      delete this.room.relistUntil;
+    }
+    ws.serializeAttachment({ ...own, joined: true, resumeToken: message.resume_token,
+      secure: fresh.secure, closing: false,
       closeRequest: undefined, expires: undefined,
       diagnostic: { ...fresh.diagnostic, joinedAt: Date.now() } });
     await this.state.storage.put("room", this.room);
@@ -335,6 +380,7 @@ export class Room {
       await this.hello(ws, message);
       return;
     }
+    if (member(this.state, own.id) !== ws) return;
     if (message.type === "ice_signal") {
       const target = member(this.state, message.target_client_id);
       if (!target || message.target_client_id === own.id ||
@@ -427,8 +473,10 @@ export class Room {
     if (message.resume_token) { await this.resume(ws, message); return; }
     // A full reconnect can explicitly retire its old membership after proving
     // both the lobby code and the private recovery token.
-    if (hexBytes(message.retire_token, 32)) {
-      const old = this.roster().find(info => info.resumeToken === message.retire_token);
+    const retireToken = hexBytes(message.retire_token, 32);
+    if (retireToken) {
+      const hash = await resumeTokenHash(retireToken);
+      const old = this.roster().find(info => matchesResumeToken(info, retireToken, hash));
       if (old) {
         const socket = member(this.state, old.id);
         if (socket) {
@@ -443,12 +491,16 @@ export class Room {
     }
     if (joined(this.state).length >= MAX_PLAYERS) { error(ws, "lobby_full", true); return; }
     const currentMembers = joined(this.state);
-    const id = newClientId(this.state);
+    const id = newClientId(this.state, this.room.suspended);
     const info = { joined: true, id, name, secure: pending.secure, route: pending.route,
       diagnostic: { ...pending.diagnostic, joinedAt: Date.now() },
       capabilities: capabilities(message),
       want_puppet: message.want_puppet === true };
     if (info.capabilities.room_resume_v1) info.resumeToken = randomMeshKey();
+    this.room.relistMembers ??= {};
+    this.room.relistMembers[id] = { id, name,
+      ...(info.resumeToken ? { resumeTokenHash: await resumeTokenHash(hexBytes(info.resumeToken, 32)) } : {}),
+      capabilities: info.capabilities, want_puppet: info.want_puppet, route: info.route };
     ws.serializeAttachment(info);
     if (!member(this.state, this.room.owner)) this.room.owner = id;
     await this.state.storage.put("room", this.room);
@@ -458,6 +510,7 @@ export class Room {
       mesh_key: this.room.meshKey,
       client_id: id, owner_client_id: this.room.owner,
       ...(info.resumeToken ? { resume_token: info.resumeToken } : {}),
+      ...(info.capabilities.room_relist_v1 ? { room_relist: true } : {}),
       peers: currentMembers.map(other => ({
         client_id: attachment(other).id, name: attachment(other).name,
         want_puppet: attachment(other).want_puppet,
@@ -546,12 +599,15 @@ export class Room {
     // Retain only diagnostic context for any subsequent close/error callback.
     ws.serializeAttachment({ joined: false, closing: own.closing, id: own.id,
       diagnostic: own.diagnostic, closeRequest: own.closeRequest });
+    if (member(this.state, own.id)) return;
     if (transient && own.resumeToken && !this.room.pending) {
       this.room.suspended ??= {};
-      this.room.suspended[own.id] = { id: own.id, name: own.name,
+      const record = this.room.relistMembers?.[own.id];
+      this.room.suspended[own.id] = { ...(record ?? { id: own.id, name: own.name,
         resumeToken: own.resumeToken, capabilities: own.capabilities,
-        want_puppet: own.want_puppet, route: own.route,
+        want_puppet: own.want_puppet, route: own.route }),
         expires: Date.now() + RESUME_GRACE_MS };
+      await this.reconcileRoomSockets(Date.now());
       await this.state.storage.put("room", this.room);
       lifecycle(ws, "room_member_suspended");
       await this.armAlarm();
@@ -563,6 +619,7 @@ export class Room {
   async removeMember(id, keepRoom = false) {
     if (!this.room) return;
     delete (this.room.suspended ?? {})[id];
+    delete (this.room.relistMembers ?? {})[id];
     const members = joined(this.state);
     const roster = this.roster();
     if (!roster.length && !keepRoom) {
@@ -596,6 +653,7 @@ export class Room {
   async expire() {
     await this.ready;
     const now = Date.now();
+    await this.reconcileRoomSockets(now);
     for (const info of Object.values(this.room?.suspended ?? {})) {
       if (info.expires <= now) await this.removeMember(info.id);
     }

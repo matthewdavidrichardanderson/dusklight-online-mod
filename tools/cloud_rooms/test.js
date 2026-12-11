@@ -501,7 +501,7 @@ delete globalThis.WebSocketPair;
 
 // Recovery is opt-in. Exercise the real room implementation with persisted
 // attachments/storage, including races that a single happy-path reconnect misses.
-async function recoveryFixture() {
+async function recoveryFixture(relist = false) {
   const state = new State();
   const room = new Room(state, {});
   await room.ready;
@@ -512,10 +512,45 @@ async function recoveryFixture() {
   for (const [socket, action] of [[host, "create"], [guest, "join"]]) {
     const msg = hello(socket, action);
     msg.capabilities.room_resume_v1 = true;
+    if (relist) msg.capabilities.room_relist_v1 = true;
     await deliver(room, socket, JSON.stringify(msg));
   }
   assert.ok(host.take("welcome") && guest.take("welcome"));
   return { state, room, host, guest };
+}
+
+{
+  const f = await recoveryFixture(true);
+  const originalHost = f.host.take("welcome"), originalGuest = f.guest.take("welcome");
+  assert.equal(originalHost.room_relist, true);
+  f.state.sockets = [];
+  f.room = new Room(f.state, {}); await f.room.ready;
+  await f.room.alarm();
+  assert.ok(f.room.room.suspended[originalHost.client_id].expires > Date.now() + 12_000);
+
+  const wrong = await recover(f, f.guest, { resume_client_id: originalHost.client_id });
+  assert.equal(wrong.take("error").error, "resume_rejected");
+  const wrongProof = await recover(f, f.host, { code_proof: "00".repeat(32) });
+  assert.equal(wrongProof.take("error").error, "bad_lobby_code");
+
+  const guest = await recover(f, f.guest);
+  assert.equal(guest.take("room_resumed").owner_client_id, originalHost.client_id);
+  const host = await recover(f, f.host);
+  const result = host.take("room_resumed");
+  assert.equal(result.client_id, originalHost.client_id);
+  assert.equal(result.mesh_key, originalHost.mesh_key);
+  assert.equal(result.settings_generation, originalHost.settings_generation);
+  assert.deepEqual(result.peers.map(peer => peer.client_id), [originalGuest.client_id]);
+  await f.room.webSocketClose(f.host, 1000, "late close", true);
+  assert.equal(f.room.room.owner, originalHost.client_id);
+
+  const newcomer = await f.state.add();
+  await deliver(f.room, newcomer, JSON.stringify(hello(newcomer, "join")));
+  assert.equal(newcomer.take("welcome").mesh_key, originalHost.mesh_key);
+  await f.room.webSocketClose(host, 1000, "left", true);
+  assert.equal(f.room.room.owner, originalGuest.client_id);
+  assert.equal(guest.take("owner_changed").owner_client_id, originalGuest.client_id);
+  assert.equal((await recover(f, f.host)).take("error").error, "resume_rejected");
 }
 async function recover(f, previous, overrides = {}) {
   const socket = await f.state.add();

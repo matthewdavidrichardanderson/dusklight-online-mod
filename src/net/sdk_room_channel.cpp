@@ -62,12 +62,20 @@ public:
     }
 
     void close() override {
-        connected_ = false;
-        if (connection_) connection_.close(1000, "left room");
-        connection_ = mods::ws::Connection{};
+        close_socket(1000, "left room");
+    }
+
+    void abandon() override {
+        close_socket(1001, "room reconnecting");
     }
 
 private:
+    void close_socket(uint16_t code, std::string_view reason) {
+        connected_ = false;
+        if (connection_) connection_.close(code, reason);
+        connection_ = mods::ws::Connection{};
+    }
+
     mods::ws::Connection connection_;
     bool connected_ = false;
 };

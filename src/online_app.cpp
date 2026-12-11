@@ -67,6 +67,7 @@ std::string connected_health(const net::Status& status, size_t otherPlayers) {
         return status.mode == net::Mode::DirectHost || status.welcomed ?
             "Connected" : "Joining lobby";
     if (!status.welcomed) return "Joining lobby";
+    if (status.cloudRoomUnavailable) return "Connected directly — lobby unavailable";
     if (otherPlayers == 0) return "Room ready — waiting for players";
     if (status.natPeerCount >= otherPlayers) return "Connected";
     if (status.natPeerCount == 0)
@@ -815,7 +816,7 @@ void OnlineApp::update() {
             const std::string ownerId = event.message.value("owner_client_id", std::string());
             const bool isOwner = !event.ingress.clientId.empty() &&
                                  ownerId == event.ingress.clientId;
-            if (relayOwnerStateKnown_ && !wasRelayOwner_ && isOwner) {
+            if (event.ingress.mode == net::Mode::Relay && relayOwnerStateKnown_ && !wasRelayOwner_ && isOwner) {
                 game::push_online_notification("You are now the lobby host.");
             }
             relayOwnerStateKnown_ = true;

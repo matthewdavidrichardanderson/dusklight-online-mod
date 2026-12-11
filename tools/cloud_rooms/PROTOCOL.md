@@ -82,15 +82,27 @@ same identity, mesh key, owner, settings generation and full peer roster. It doe
 not broadcast another join. `retire_token` on an ordinary authenticated hello
 explicitly retires an old membership when a full session restart is required.
 
-The mod attempts recovery for at most 8 seconds and only while existing direct
-peer routes remain healthy, reliable delivery has not failed, and no settings
-transaction is in progress. It preserves the gameplay epoch, ICE/KCP connections,
-delivery journals and pose decoders. It accepts recovery only if the returned
-room state matches; otherwise it performs the ordinary full reconnect. Room-only
-recovery produces diagnostic logs, not player-facing disconnect/reconnect
-events. Unsafe, expired or gameplay-affecting recovery retains those events and
-their normal notifications. Settings/kick attempts during local recovery are
-rejected with a retry message rather than silently discarded.
+The mod first tries fast recovery for 8 seconds. If the service rejects the
+resume token or the attempt times out, an established session with healthy
+direct links continues without signaling. Both paths preserve the gameplay epoch,
+ICE/KCP connections, delivery journals and pose decoders. The client accepts a
+resume only when the roster, owner, mesh key and settings generation match.
+
+Clients that advertise `room_relist_v1` get `room_relist: true` in the encrypted
+welcome from Workers supporting background recovery. In a room of at least two
+compatible members, the Worker keeps a durable roster with digests of recovery
+tokens. If all attached sockets are lost, it can recover that roster for ten
+minutes, including after a Durable Object restart without close callbacks.
+Clients retry quietly with fresh encrypted handshakes while gameplay remains
+healthy. The first reattached client restarts the ordinary grace period for any
+remaining reservations. New players can join once recovery completes. The
+Worker continues to handle explicit departures, kicks and owner handoff.
+
+An interrupted settings transaction still takes the clean reconnect path.
+Settings and kick attempts while signaling is unavailable show an error for
+that action. Routine recovery produces no gameplay disconnect or reconnect
+events. The change is opt-in and older clients and Workers retain their existing
+recovery behavior.
 
 ## Tests
 

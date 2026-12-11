@@ -125,6 +125,7 @@ public:
     virtual bool send(std::string_view text) = 0;
     virtual bool poll(Event& event) = 0;
     virtual void close() = 0;
+    virtual void abandon() { close(); }
 };
 
 enum class EventKind : uint8_t {
@@ -173,6 +174,7 @@ struct Status {
     State state = State::Disconnected;
     bool enabled = false;
     bool reconnecting = false;
+    bool cloudRoomUnavailable = false;
     bool welcomed = false;
     bool udpReady = false;
     bool isOwner = false;

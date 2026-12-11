@@ -2,6 +2,7 @@
 // the actual Worker/Durable Object runtime, not just the protocol class.
 import assert from "assert";
 import { createHmac, pbkdf2Sync } from "node:crypto";
+import { connect as connectTcp, createServer } from "node:net";
 import { connect as connectClient } from "./test_client.js";
 
 const base = process.env.ROOMS_TEST_URL ?? "http://127.0.0.1:8787";
@@ -16,17 +17,17 @@ const settings = { dummy_model: true, sync_flags: true, sync_world: false,
 const room = `Local Test ${Date.now()}`;
 const code = "local-secret-code";
 const secrets = [room, code];
-async function sendHello(client, action, name, lobbyCode = code, challenge, extra = {}) {
+async function sendHello(client, action, name, lobbyCode = code, challenge, extra = {}, roomId = room) {
   const { nonce, salt } = challenge ?? await client.next("auth_challenge");
   const verifier = pbkdf2Sync(lobbyCode, Buffer.from(
-    `dusklight-lobby-code-v1:${room.toLowerCase()}\0`), 100_000, 32, "sha256");
+    `dusklight-lobby-code-v1:${roomId.toLowerCase()}\0`), 100_000, 32, "sha256");
   const key = createHmac("sha256", verifier).update(Buffer.concat([
     Buffer.from("dusklight-room-key-v1:"), Buffer.from(salt, "hex")])).digest();
   const proof = createHmac("sha256", key)
     .update("dusklight-room-auth-v1:" + nonce).digest("hex");
   secrets.push(verifier.toString("hex"), proof);
   await client.send({ type: "hello", protocol_version: 5,
-    action, name, room_id: room, code_proof: proof,
+    action, name, room_id: roomId, code_proof: proof,
     ...(action === "create" ? { code_verifier: verifier.toString("hex") } : {}),
     settings, want_puppet: true,
     capabilities: { semantic_visual_v1: true, semantic_snapshot_delta_v1: true }, ...extra });
@@ -232,4 +233,62 @@ if (typeof recovered.socket.terminate === "function") {
 await recovered.close();
 assert.equal((await recoveryGuest.next("peer_left")).client_id, recoveryWelcome.client_id);
 await recoveryGuest.close(); await recoveryHost.close();
+
+const endpoint = new URL(base);
+if (endpoint.protocol === "http:" && endpoint.hostname === "127.0.0.1") {
+  const links = new Set();
+  const proxy = createServer(client => {
+    const upstream = connectTcp(Number(endpoint.port || 80), endpoint.hostname);
+    const pair = [client, upstream];
+    links.add(pair);
+    for (const socket of pair) {
+      socket.on("error", () => socket.destroy());
+      socket.on("close", () => {
+        links.delete(pair);
+        for (const other of pair) other.destroy();
+      });
+    }
+    client.pipe(upstream).pipe(client);
+  });
+  await new Promise(resolve => proxy.listen(0, "127.0.0.1", resolve));
+  const relay = `http://127.0.0.1:${proxy.address().port}`;
+  const relistedRoom = `Relist ${Date.now()}`;
+  const capabilities = { semantic_visual_v1: true, semantic_snapshot_delta_v1: true,
+    room_resume_v1: true, room_relist_v1: true };
+  const clients = [];
+  try {
+    const players = [];
+    for (const [action, name] of [["create", "Relist Host"], ["join", "Relist Guest"]]) {
+      const client = await connectClient(relay, relistedRoom);
+      clients.push(client);
+      await sendHello(client, action, name, code, undefined, { capabilities }, relistedRoom);
+      const welcome = await client.next("welcome");
+      assert.equal(welcome.room_relist, true);
+      players.push({ client, welcome, name });
+    }
+    const closed = players.map(({ client }) => new Promise(resolve =>
+      client.socket.addEventListener("close", resolve, { once: true })));
+    for (const pair of links) for (const socket of pair) socket.destroy();
+    await Promise.all(closed);
+    for (const player of players) {
+      const client = await connect(relistedRoom);
+      clients.push(client);
+      await sendHello(client, "join", player.name, code, undefined, {
+        resume_client_id: player.welcome.client_id, resume_token: player.welcome.resume_token,
+      }, relistedRoom);
+      const resumed = await client.next("room_resumed");
+      assert.equal(resumed.client_id, player.welcome.client_id);
+      assert.equal(resumed.mesh_key, player.welcome.mesh_key);
+      assert.notEqual(client.cipher.publicKey, player.client.cipher.publicKey);
+    }
+    const next = await connect(relistedRoom);
+    clients.push(next);
+    await sendHello(next, "join", "After relist", code, undefined, {}, relistedRoom);
+    assert.equal((await next.next("welcome")).owner_client_id, players[0].welcome.client_id);
+  } finally {
+    await Promise.all(clients.map(client => client.close()));
+    for (const pair of links) for (const socket of pair) socket.destroy();
+    proxy.close();
+  }
+}
 console.log("Local Cloudflare Worker encryption, creation race, forwarding limits, and reconnect integration passed");

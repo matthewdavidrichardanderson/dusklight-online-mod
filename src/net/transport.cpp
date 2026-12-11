@@ -238,8 +238,10 @@ struct Transport::Impl {
     std::optional<std::chrono::steady_clock::time_point> cloudDisconnectedAt;
     std::string cloudResumeToken, cloudRetireToken, cloudMeshKey;
     bool cloudRecovering = false, cloudRecoveryOpening = false;
+    bool cloudRelistSupported = false;
     std::chrono::steady_clock::time_point cloudRecoveryStarted{}, cloudRetryAt{};
     static constexpr auto cloudRecoveryLimit = std::chrono::seconds(8);
+    static constexpr auto cloudRelistRetry = std::chrono::seconds(5);
     struct CloudLinkAttempt {
         std::chrono::steady_clock::time_point started;
         uint32_t nextLogSecond = 3;
@@ -611,6 +613,8 @@ struct Transport::Impl {
         if (!cloudResumeToken.empty()) cloudRetireToken = cloudResumeToken;
         cloudResumeToken.clear(); cloudMeshKey.clear();
         cloudRecovering = cloudRecoveryOpening = false;
+        cloudRelistSupported = false;
+        status.cloudRoomUnavailable = false;
         rx.clear();
         tx.clear();
         events.clear();
@@ -726,7 +730,7 @@ struct Transport::Impl {
 
     bool queue_primary(const json& message) {
         if (status.mode != Mode::CloudRoom) return queue(socket, tx, message);
-        if (cloudRecovering && message.value("type", "") != "hello") return false;
+        if ((status.cloudRoomUnavailable || cloudRecovering) && message.value("type", "") != "hello") return false;
         // This is an egress security boundary, not merely a Worker policy.
         // Gameplay payloads can only travel on the native ICE mesh.
         if (!cloudChannel || !cloudCipher || !cloudCipher->established() ||
@@ -736,7 +740,7 @@ struct Transport::Impl {
         if (cloudChannel->send(wire)) return true;
         emit(EventKind::Diagnostic, {},
              "room_control_send_failed type=" + message.value("type", ""));
-        deliveryFailure = true;
+        if (!cloudRecovering) deliveryFailure = true;
         return false;
     }
 
@@ -913,6 +917,7 @@ struct Transport::Impl {
             hello["action"] = relayCreateRoom ? "create" : "join";
             if (status.mode == Mode::CloudRoom) {
                 hello["capabilities"]["room_resume_v1"] = true;
+                hello["capabilities"]["room_relist_v1"] = true;
                 if (cloudRecovering) {
                     hello["action"] = "join";
                     hello["resume_token"] = cloudResumeToken;
@@ -959,6 +964,24 @@ struct Transport::Impl {
                 [this](const auto& peer) { return delivery_direct(peer.first); });
     }
 
+    void close_cloud_recovery_channel() {
+        cloudChannel->abandon();
+        cloudCipher.reset();
+        cloudRecoveryOpening = false;
+        helloSent = false; authNonce.clear(); authSalt.clear(); challengeStartedAt = {};
+    }
+
+    bool keep_gameplay_without_cloud_room(std::string_view reason) {
+        if (meshLinks.empty() || !healthy_cloud_gameplay()) return false;
+        close_cloud_recovery_channel();
+        cloudRecovering = cloudRelistSupported;
+        cloudRecoveryStarted = cloudRetryAt = std::chrono::steady_clock::now() + cloudRelistRetry;
+        if (!status.cloudRoomUnavailable)
+            emit(EventKind::Diagnostic, {}, "room_unavailable gameplay=preserved reason=" + std::string(reason));
+        status.cloudRoomUnavailable = true;
+        return true;
+    }
+
     bool recover_cloud_socket(const RoomChannel::Event& event) {
         // Protocol rejections, kicks and intentional closes remain terminal.
         if (cloudResumeToken.empty() || !status.welcomed ||
@@ -972,10 +995,7 @@ struct Transport::Impl {
             emit(EventKind::Diagnostic, {}, "room_recovery_started gameplay=preserved");
         }
         cloudRecovering = true;
-        cloudRecoveryOpening = false;
-        cloudChannel->close();
-        cloudCipher.reset();
-        helloSent = false; authNonce.clear(); authSalt.clear(); challengeStartedAt = {};
+        close_cloud_recovery_channel();
         cloudRetryAt = now + (retry ? std::chrono::milliseconds(500) : std::chrono::milliseconds(0));
         return true;
     }
@@ -983,8 +1003,18 @@ struct Transport::Impl {
     bool pump_cloud_recovery() {
         if (!cloudRecovering) return true;
         const auto now = std::chrono::steady_clock::now();
-        if (now - cloudRecoveryStarted >= cloudRecoveryLimit || !healthy_cloud_gameplay()) {
+        if (!healthy_cloud_gameplay()) {
+            if (status.cloudRoomUnavailable) {
+                if (cloudRecoveryOpening) close_cloud_recovery_channel();
+                cloudRecoveryStarted = cloudRetryAt = now + cloudRelistRetry;
+                return true;
+            }
             fail("Room recovery could not preserve gameplay; reconnecting the session");
+            return false;
+        }
+        if (now - cloudRecoveryStarted >= cloudRecoveryLimit) {
+            if (keep_gameplay_without_cloud_room("resume_timeout")) return true;
+            fail("Room recovery timed out; reconnecting the session");
             return false;
         }
         if (!cloudRecoveryOpening && now >= cloudRetryAt) {
@@ -1020,6 +1050,11 @@ struct Transport::Impl {
         const auto elapsed = std::chrono::duration_cast<std::chrono::milliseconds>(
             std::chrono::steady_clock::now() - cloudRecoveryStarted).count();
         cloudRecovering = cloudRecoveryOpening = false;
+        if (status.cloudRoomUnavailable) {
+            status.cloudRoomUnavailable = false;
+            emit(EventKind::Diagnostic, {}, "room_relisted gameplay=preserved");
+            return;
+        }
         emit(EventKind::Diagnostic, {}, "room_recovery_completed downtime_ms=" +
             std::to_string(elapsed) + " gameplay=preserved");
     }
@@ -1781,6 +1816,9 @@ struct Transport::Impl {
             accept_cloud_resume(message); return;
         }
         if (cloudRecovering && type != "auth_challenge") {
+            if (type == "kicked") { fail("Kicked by lobby host", false); return; }
+            if (type == "error" && message.value("error", "") == "resume_rejected" &&
+                keep_gameplay_without_cloud_room("resume_rejected")) return;
             fail("Room recovery was rejected; reconnecting the session"); return;
         }
         if (status.mode == Mode::CloudRoom && type != "auth_challenge" && type != "welcome" &&
@@ -1942,6 +1980,7 @@ struct Transport::Impl {
                 cloudMeshKey = meshKey;
                 const auto token = message.value("resume_token", "");
                 cloudResumeToken = auth::unhex_digest(token) ? token : std::string{};
+                cloudRelistSupported = !cloudResumeToken.empty() && message.value("room_relist", false);
                 cloudRetireToken.clear();
             }
             status.welcomed = true;
@@ -2337,6 +2376,11 @@ struct Transport::Impl {
         }
     }
 
+    void fail_cloud_handshake(std::string_view reason) {
+        if (status.cloudRoomUnavailable && keep_gameplay_without_cloud_room(reason)) return;
+        fail(std::string(reason), false);
+    }
+
     void pump_cloud() {
         if (!cloudChannel) { fail("Cloud room channel unavailable", false); return; }
         RoomChannel::Event event{};
@@ -2345,11 +2389,11 @@ struct Transport::Impl {
                 status.state = State::Connected;
                 status.error.clear();
                 challengeStartedAt = std::chrono::steady_clock::now();
-                emit(EventKind::Diagnostic, {}, "room_websocket_open");
+                if (!status.cloudRoomUnavailable) emit(EventKind::Diagnostic, {}, "room_websocket_open");
                 // The room sends a fresh challenge after opening.
             } else if (event.kind == RoomChannel::EventKind::Message) {
                 if (event.text.size() > CloudCipher::maxWire) {
-                    fail("Cloud room message exceeds limit", false); return;
+                    fail_cloud_handshake("Cloud room message exceeds limit"); return;
                 }
                 try {
                     if (!cloudCipher || !cloudCipher->established()) {
@@ -2358,27 +2402,28 @@ struct Transport::Impl {
                             hello.value("type", "") != "secure_hello" ||
                             hello.value("version", 0) != 1 ||
                             !cloudCipher->exchange(hello.value("public_key", ""))) {
-                            fail("Cloud room service needs the encryption update", false); return;
+                            fail_cloud_handshake("Cloud room service needs the encryption update"); return;
                         }
                         const json ready = {{"type", "secure_ready"}, {"version", 1},
                                             {"public_key", cloudCipher->public_key()}};
                         if (!cloudChannel->send(ready.dump())) {
-                            fail("Could not establish cloud room encryption", false); return;
+                            fail_cloud_handshake("Could not establish cloud room encryption"); return;
                         }
                         continue;
                     }
                     const auto plaintext = cloudCipher->open(event.text);
                     if (!plaintext) {
-                        fail("Invalid encrypted cloud room message", false); return;
+                        fail_cloud_handshake("Invalid encrypted cloud room message"); return;
                     }
                     const auto message = json::parse(*plaintext);
                     if (!message.is_object() || !message.contains("type") ||
                         !message["type"].is_string()) {
-                        fail("Invalid cloud room message", false); return;
+                        fail_cloud_handshake("Invalid cloud room message"); return;
                     }
                     receive_primary(message);
+                    if (status.cloudRoomUnavailable && !cloudRecoveryOpening) return;
                 } catch (const json::exception&) {
-                    fail("Invalid cloud room JSON", false); return;
+                    fail_cloud_handshake("Invalid cloud room JSON"); return;
                 }
                 if (handshakeRejected || deliveryFailure) {
                     const bool rejected = handshakeRejected;
@@ -2387,11 +2432,14 @@ struct Transport::Impl {
                     return;
                 }
             } else if (event.kind == RoomChannel::EventKind::Closed) {
+                if (status.cloudRoomUnavailable && event.closeCode != 4001 &&
+                    keep_gameplay_without_cloud_room(event.text)) return;
                 emit(EventKind::Diagnostic, {},
                      "room_websocket_closed code=" + std::to_string(event.closeCode) +
                      " error=" + std::to_string(event.closeError) +
                      " reason=" + event.text);
-                if (!recover_cloud_socket(event))
+                if (event.closeCode == 4001) fail("Kicked by lobby host", false);
+                else if (!recover_cloud_socket(event))
                     fail(event.text.empty() ? "Cloud room connection closed" : event.text);
                 return;
             } else if (event.kind == RoomChannel::EventKind::Diagnostic) {
@@ -2486,8 +2534,11 @@ struct Transport::Impl {
             return;
         }
         if (status.state == State::Connected) {
-            if (status.mode == Mode::CloudRoom) pump_cloud();
-            else { pump_primary(); }
+            if (status.mode == Mode::CloudRoom) {
+                if (!status.cloudRoomUnavailable || cloudRecoveryOpening) pump_cloud();
+            } else {
+                pump_primary();
+            }
             if (status.state == State::Disconnected) return;
             if (meshEnabled) {
 #if defined(DUSKLIGHT_TRANSPORT_TESTING)
@@ -2568,10 +2619,10 @@ struct Transport::Impl {
                 }
                 std::string target;
                 IceAgent::Signal signal;
-                bool serviceSignals = true;
+                bool serviceSignals = !status.cloudRoomUnavailable;
 #if defined(DUSKLIGHT_TRANSPORT_TESTING)
                 // Compiled only into the standalone harness, never the mod.
-                serviceSignals = std::getenv("DUSKLIGHT_TEST_RELAY_ONLY") == nullptr;
+                serviceSignals &= std::getenv("DUSKLIGHT_TEST_RELAY_ONLY") == nullptr;
 #endif
                 for (size_t n = 0; serviceSignals && !cloudRecovering && n < 128 && connections.mesh_pop_signal(target, signal); ++n) {
                     if (!queue_primary({{"type", "ice_signal"}, {"target_client_id", target},
@@ -2795,6 +2846,10 @@ bool Transport::send(const nlohmann::json& message) {
          type == "puppet_preference");
     const bool peerGameplay = impl_->meshEnabled &&
         (peer_delivery_type(type) || cloudPeerControl || type == "room_settings");
+    if (impl_->status.cloudRoomUnavailable && (!peerGameplay || type == "room_settings")) {
+        impl_->emit(EventKind::Error, {}, "Lobby unavailable while direct play continues");
+        return false;
+    }
     if (impl_->status.state != State::Connected ||
         !(peerGameplay ? impl_->send_mesh_message(message) : impl_->queue_primary(message))) {
         impl_->fail("send failed");
@@ -2823,9 +2878,13 @@ bool Transport::send_to(const std::string& peerId, const nlohmann::json& message
     const bool cloudPeerControl = impl_->status.mode == Mode::CloudRoom &&
         (type == "ping" || type == "pong" || type == "presence" ||
          type == "puppet_preference");
+    const bool peerGameplay = impl_->meshEnabled && (peer_delivery_type(type) || cloudPeerControl);
+    if (impl_->status.cloudRoomUnavailable && !peerGameplay) {
+        impl_->emit(EventKind::Error, {}, "Lobby unavailable while direct play continues");
+        return false;
+    }
     if (impl_->status.state != State::Connected ||
-        !(impl_->meshEnabled && (peer_delivery_type(type) || cloudPeerControl) ?
-            impl_->send_mesh_message(targeted) : impl_->queue_primary(targeted))) {
+        !(peerGameplay ? impl_->send_mesh_message(targeted) : impl_->queue_primary(targeted))) {
         impl_->fail("targeted send failed");
         return false;
     }
