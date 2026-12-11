@@ -442,6 +442,14 @@ export class Room {
       this.room = null;
       await this.state.storage.delete("room");
     }
+    if (this.room && action === "create" && !joined(this.state).length &&
+        typeof this.room.salt === "string" && Array.isArray(this.room.proofKey) &&
+        pending.salt === this.room.salt &&
+        equalHash(Array.from(proof),
+          Array.from(await roomProof(Uint8Array.from(this.room.proofKey), pending.nonce)))) {
+      this.room = null;
+      await this.state.storage.delete("room");
+    }
     if (message.resume_token && !this.room) { error(ws, "resume_rejected", true); return; }
     if (!this.room) {
       if (action !== "create") { error(ws, "lobby_not_found", true); return; }

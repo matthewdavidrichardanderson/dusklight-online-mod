@@ -655,4 +655,21 @@ async function recover(f, previous, overrides = {}) {
   assert.equal(resumed.take("room_resumed").client_id, hostId, "a full room must let its reserved owner resume");
   assert.equal(f.room.roster().length, 8);
 }
+{
+  const f = await recoveryFixture(true);
+  await f.room.webSocketClose(f.host, 1006, "closed", false);
+  await f.room.webSocketClose(f.guest, 1006, "closed", false);
+  const wrong = await f.state.add();
+  await deliver(f.room, wrong, JSON.stringify(hello(wrong, "create", "not-the-password")));
+  assert.ok(wrong.take("error") && !wrong.take("welcome"), "a wrong code must not take over a reserved lobby");
+  const rehost = await f.state.add();
+  await deliver(f.room, rehost, JSON.stringify(hello(rehost, "create")));
+  const welcome = rehost.take("welcome");
+  assert.ok(welcome, "the lobby owner can host again when nobody is connected");
+  assert.equal(welcome.owner_client_id, welcome.client_id);
+  assert.equal(f.room.roster().length, 1);
+  const rejoin = await f.state.add();
+  await deliver(f.room, rejoin, JSON.stringify(hello(rejoin, "join")));
+  assert.ok(rejoin.take("welcome"), "players can join the new lobby");
+}
 console.log("Cloud room protocol, encryption, hibernation, rejection and recovery tests passed");
