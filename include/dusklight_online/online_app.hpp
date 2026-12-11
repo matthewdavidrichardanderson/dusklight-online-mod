@@ -85,10 +85,6 @@ private:
     float masterVolumeGain_ = 1.0f;
     std::string lastVoiceError_;
     UiWindowHandle window_ = 0;
-    UiWindowHandle settingsWindow_ = 0;
-    UiWindowHandle playerOptionsWindow_ = 0;
-    UiWindowHandle speedrunWindow_ = 0;
-    UiWindowHandle voiceWindow_ = 0;
     UiElementHandle voiceMuteHotkeyText_ = 0;
     std::string renderedVoiceMuteHotkeyText_;
     UiWindowHandle syncWindow_ = 0;
@@ -185,9 +181,7 @@ private:
     std::string status_text() const;
     std::string dashboard_rml() const;
     void open_window();
-    void open_settings_window();
-    void open_player_options_window();
-    void open_speedrun_window();
+    void clear_voice_hotkey_editor();
     void tick_speedrun();
     void update_speedrun_prompt();
     void begin_speedrun_ready();
@@ -197,7 +191,6 @@ private:
     void clear_speedrun_request();
     void handle_speedrun_message(const net::Event& event);
     void commit_speedrun_start();
-    void open_voice_window();
     void open_sync_window();
     void open_lobby_window(ConnectionRole role);
     void open_advanced_window();
@@ -226,17 +219,11 @@ public:
                                        UiElementHandle, void*, ModError*);
     static ModResult build_voice_tab(ModContext*, UiWindowHandle, UiElementHandle,
                                     UiElementHandle, void*, ModError*);
-    static void player_options_window_closed(ModContext*, UiWindowHandle, void*);
-    static void speedrun_window_closed(ModContext*, UiWindowHandle, void*);
-    static void voice_window_closed(ModContext*, UiWindowHandle, void*);
-    static void player_options_pressed(ModContext*, void*);
-    static void speedrun_pressed(ModContext*, void*);
     static void start_speedrun_pressed(ModContext*, void*);
     static void reset_speedrun_pressed(ModContext*, void*);
     static bool speedrun_unavailable(ModContext*, void*);
     static bool speedrun_action_unavailable(ModContext*, void*);
     static bool start_speedrun_unavailable(ModContext*, void*);
-    static void voice_pressed(ModContext*, void*);
     static void mute_hotkey_pressed(ModContext*, void*);
     static void voice_input_get(ModContext*, void*, UiControlValue*);
     static void voice_input_set(ModContext*, void*, const UiControlValue*);
@@ -254,7 +241,6 @@ public:
     static ModResult build_join_relay_settings(ModContext*, UiElementHandle, void*, ModError*);
     static ModResult update_window(ModContext*, void*, ModError*);
     static void window_closed(ModContext*, UiWindowHandle, void*);
-    static void settings_window_closed(ModContext*, UiWindowHandle, void*);
     static void sync_window_closed(ModContext*, UiWindowHandle, void*);
     static void lobby_window_closed(ModContext*, UiWindowHandle, void*);
     static void advanced_window_closed(ModContext*, UiWindowHandle, void*);
@@ -264,7 +250,6 @@ public:
     static bool voice_proximity_setting_locked(ModContext*, void*);
     void match_player_colour();
     static void open_pressed(ModContext*, void*);
-    static void settings_pressed(ModContext*, void*);
     static void sync_menu_pressed(ModContext*, void*);
     static void host_lobby_pressed(ModContext*, void*);
     static void join_lobby_pressed(ModContext*, void*);

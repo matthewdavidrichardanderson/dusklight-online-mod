@@ -1061,26 +1061,10 @@ void OnlineApp::shutdown() {
         game_->reset_session();
         game_->shutdown_hooks();
     }
-    if (playerOptionsWindow_ != 0) {
-        svc_ui->window_close(mod_ctx, playerOptionsWindow_);
-        playerOptionsWindow_ = 0;
-    }
-    if (speedrunWindow_ != 0) {
-        svc_ui->window_close(mod_ctx, speedrunWindow_);
-        speedrunWindow_ = 0;
-    }
     clear_speedrun_request();
     speedrunResetAt_ = {};
-    if (voiceWindow_ != 0) {
-        svc_ui->window_close(mod_ctx, voiceWindow_);
-        voiceWindow_ = 0;
-    }
     voiceMuteHotkeyText_ = 0;
     renderedVoiceMuteHotkeyText_.clear();
-    if (settingsWindow_ != 0) {
-        svc_ui->window_close(mod_ctx, settingsWindow_);
-        settingsWindow_ = 0;
-    }
     if (syncWindow_ != 0) {
         svc_ui->window_close(mod_ctx, syncWindow_);
         syncWindow_ = 0;
@@ -1374,89 +1358,20 @@ void OnlineApp::open_window() {
         return;
     }
     refresh_manual_peer_choices();
-    static UiTabDesc tab;
-    tab = UI_TAB_DESC_INIT;
-    tab.title = "Session";
-    tab.build = &OnlineApp::build_session_tab;
-    tab.update = &OnlineApp::update_window;
-    tab.user_data = this;
+    const UiTabDesc tabs[] = {
+        {sizeof(UiTabDesc), "Lobby", &OnlineApp::build_session_tab, &OnlineApp::update_window, this},
+        {sizeof(UiTabDesc), "Settings", &OnlineApp::build_settings_tab, nullptr, this},
+        {sizeof(UiTabDesc), "Cosmetics", &OnlineApp::build_player_options_tab, nullptr, this},
+        {sizeof(UiTabDesc), "Voice", &OnlineApp::build_voice_tab, nullptr, this},
+        {sizeof(UiTabDesc), "Speedrun", &OnlineApp::build_speedrun_tab, nullptr, this},
+    };
     UiWindowDesc desc = UI_WINDOW_DESC_INIT;
-    desc.tabs = &tab;
-    desc.tab_count = 1;
+    desc.tabs = tabs;
+    desc.tab_count = std::size(tabs);
     desc.rcss = kOnlineWindowRcss;
     desc.on_closed = &OnlineApp::window_closed;
     desc.user_data = this;
     svc_ui->window_push(mod_ctx, &desc, &window_);
-}
-
-void OnlineApp::open_settings_window() {
-    if (settingsWindow_ != 0) return;
-    static UiTabDesc tab;
-    tab = UI_TAB_DESC_INIT;
-    tab.title = "Session options";
-    tab.build = &OnlineApp::build_settings_tab;
-    tab.user_data = this;
-    UiWindowDesc desc = UI_WINDOW_DESC_INIT;
-    desc.tabs = &tab;
-    desc.tab_count = 1;
-    desc.rcss = kOnlineWindowRcss;
-    desc.on_closed = &OnlineApp::settings_window_closed;
-    desc.user_data = this;
-    svc_ui->window_push(mod_ctx, &desc, &settingsWindow_);
-}
-
-void OnlineApp::open_player_options_window() {
-    if (playerOptionsWindow_ != 0) return;
-    static UiTabDesc tab;
-    tab = UI_TAB_DESC_INIT;
-    tab.title = "Cosmetic options";
-    tab.build = &OnlineApp::build_player_options_tab;
-    tab.user_data = this;
-    UiWindowDesc desc = UI_WINDOW_DESC_INIT;
-    desc.tabs = &tab;
-    desc.tab_count = 1;
-    desc.rcss = kOnlineWindowRcss;
-    desc.on_closed = &OnlineApp::player_options_window_closed;
-    desc.user_data = this;
-    svc_ui->window_push(mod_ctx, &desc, &playerOptionsWindow_);
-}
-
-void OnlineApp::open_speedrun_window() {
-    if (speedrunWindow_ != 0 || !speedrunAvailable_ || !game::speedrun::mode_active()) return;
-    static UiTabDesc tab;
-    tab = UI_TAB_DESC_INIT;
-    tab.title = "Speedrun options";
-    tab.build = &OnlineApp::build_speedrun_tab;
-    tab.user_data = this;
-    UiWindowDesc desc = UI_WINDOW_DESC_INIT;
-    desc.tabs = &tab;
-    desc.tab_count = 1;
-    desc.rcss = kOnlineWindowRcss;
-    desc.on_closed = &OnlineApp::speedrun_window_closed;
-    desc.user_data = this;
-    svc_ui->window_push(mod_ctx, &desc, &speedrunWindow_);
-}
-
-void OnlineApp::open_voice_window() {
-    if (voiceWindow_ != 0) return;
-    voiceInputLabels_ = {"Default microphone"};
-    if (voice_ != nullptr) {
-        for (auto& name : voice_->input_devices()) voiceInputLabels_.push_back(std::move(name));
-    }
-    voiceInputOptions_.clear();
-    for (const auto& label : voiceInputLabels_) voiceInputOptions_.push_back(label.c_str());
-    static UiTabDesc tab;
-    tab = UI_TAB_DESC_INIT;
-    tab.title = "Voice chat";
-    tab.build = &OnlineApp::build_voice_tab;
-    tab.user_data = this;
-    UiWindowDesc desc = UI_WINDOW_DESC_INIT;
-    desc.tabs = &tab;
-    desc.tab_count = 1;
-    desc.rcss = kOnlineWindowRcss;
-    desc.on_closed = &OnlineApp::voice_window_closed;
-    desc.user_data = this;
-    svc_ui->window_push(mod_ctx, &desc, &voiceWindow_);
 }
 
 void OnlineApp::open_sync_window() {
@@ -1910,6 +1825,7 @@ ModResult OnlineApp::update_panel(ModContext*, void* data, ModError*) {
 ModResult OnlineApp::build_session_tab(ModContext*, UiWindowHandle, UiElementHandle left,
                                        UiElementHandle right, void* data, ModError*) {
     auto& app = *static_cast<OnlineApp*>(data);
+    app.clear_voice_hotkey_editor();
     app.windowStatus_ = 0;
     app.windowPlayersEmpty_ = 0;
     app.windowPlayersEmptyVisible_ = true;
@@ -1927,14 +1843,8 @@ ModResult OnlineApp::build_session_tab(ModContext*, UiWindowHandle, UiElementHan
                &OnlineApp::session_inactive, nullptr, "online-danger-action");
 
     svc_ui->pane_add_section(mod_ctx, left, "Session");
-    add_button(left, "Session options", &OnlineApp::settings_pressed, &app);
     add_button(left, "Manual sync", &OnlineApp::sync_menu_pressed, &app,
                &OnlineApp::sync_menu_unavailable);
-    svc_ui->pane_add_section(mod_ctx, left, "Misc");
-    add_button(left, "Cosmetic options", &OnlineApp::player_options_pressed, &app);
-    add_button(left, "Voice chat", &OnlineApp::voice_pressed, &app);
-    add_button(left, "Speedrun options", &OnlineApp::speedrun_pressed, &app,
-               &OnlineApp::speedrun_unavailable);
 
     svc_ui->elem_set_class(mod_ctx, right, "online-session-pane", true);
     svc_ui->pane_add_section(mod_ctx, right, "Status");
@@ -1975,6 +1885,7 @@ ModResult OnlineApp::build_session_tab(ModContext*, UiWindowHandle, UiElementHan
 ModResult OnlineApp::build_player_options_tab(ModContext*, UiWindowHandle, UiElementHandle left,
                                               UiElementHandle, void* data, ModError*) {
     auto& app = *static_cast<OnlineApp*>(data);
+    app.clear_voice_hotkey_editor();
     svc_ui->elem_set_class(mod_ctx, left, "online-session-pane", true);
     svc_ui->pane_add_section(mod_ctx, left, "Cosmetic options");
     app.match_player_colour();
@@ -2016,6 +1927,7 @@ ModResult OnlineApp::build_player_options_tab(ModContext*, UiWindowHandle, UiEle
 ModResult OnlineApp::build_speedrun_tab(ModContext*, UiWindowHandle, UiElementHandle left,
                                        UiElementHandle right, void* data, ModError*) {
     auto& app = *static_cast<OnlineApp*>(data);
+    app.clear_voice_hotkey_editor();
     svc_ui->elem_set_class(mod_ctx, left, "online-session-pane", true);
     svc_ui->pane_add_section(mod_ctx, left, "Speedrun options");
     add_button(left, "Start Speedrun", &OnlineApp::start_speedrun_pressed, &app,
@@ -2023,7 +1935,8 @@ ModResult OnlineApp::build_speedrun_tab(ModContext*, UiWindowHandle, UiElementHa
     add_button(left, "Reset Speedrun", &OnlineApp::reset_speedrun_pressed, &app,
                &OnlineApp::speedrun_action_unavailable);
     add_bound_control(left, UI_CONTROL_TOGGLE, "Hide Active Mods",
-                      app.config_.hideActiveMods);
+                      app.config_.hideActiveMods, 0, 0, 1, 0,
+                      &OnlineApp::speedrun_unavailable, &app);
     svc_ui->elem_set_class(mod_ctx, right, "online-session-pane", true);
     svc_ui->pane_add_rml(mod_ctx, right,
         "<p>Start requires all three Speedrun save slots to be empty for every "
@@ -2038,6 +1951,12 @@ ModResult OnlineApp::build_voice_tab(ModContext*, UiWindowHandle, UiElementHandl
     svc_ui->elem_set_class(mod_ctx, left, "online-session-pane", true);
     svc_ui->pane_add_section(mod_ctx, left, "Voice chat");
 #if defined(DUSKLIGHT_ONLINE_VOICE)
+    app.voiceInputLabels_ = {"Default microphone"};
+    if (app.voice_ != nullptr) {
+        for (auto& name : app.voice_->input_devices()) app.voiceInputLabels_.push_back(std::move(name));
+    }
+    app.voiceInputOptions_.clear();
+    for (const auto& label : app.voiceInputLabels_) app.voiceInputOptions_.push_back(label.c_str());
     add_bound_control(left, UI_CONTROL_TOGGLE, "Voice chat", app.config_.voiceEnabled);
     add_session_toggle(left, "Proximity mode", &OnlineApp::voice_proximity_get,
                        &OnlineApp::voice_proximity_set,
@@ -2099,6 +2018,7 @@ ModResult OnlineApp::build_voice_tab(ModContext*, UiWindowHandle, UiElementHandl
 ModResult OnlineApp::build_settings_tab(ModContext*, UiWindowHandle, UiElementHandle left,
                                         UiElementHandle right, void* data, ModError*) {
     auto& app = *static_cast<OnlineApp*>(data);
+    app.clear_voice_hotkey_editor();
     svc_ui->elem_set_class(mod_ctx, left, "online-session-pane", true);
     svc_ui->pane_add_section(mod_ctx, left, "Gameplay");
     add_session_toggle(
@@ -2327,25 +2247,10 @@ ModResult OnlineApp::build_join_relay_settings(ModContext*, UiElementHandle pane
     return MOD_OK;
 }
 
-void OnlineApp::player_options_window_closed(ModContext*, UiWindowHandle, void* data) {
-    auto& app = *static_cast<OnlineApp*>(data);
-    app.playerOptionsWindow_ = 0;
-}
-
-void OnlineApp::speedrun_window_closed(ModContext*, UiWindowHandle, void* data) {
-    static_cast<OnlineApp*>(data)->speedrunWindow_ = 0;
-}
-
-void OnlineApp::voice_window_closed(ModContext*, UiWindowHandle, void* data) {
-    auto& app = *static_cast<OnlineApp*>(data);
-    app.voiceWindow_ = 0;
-    app.voiceMuteHotkeyText_ = 0;
-    app.renderedVoiceMuteHotkeyText_.clear();
+void OnlineApp::clear_voice_hotkey_editor() {
+    voiceMuteHotkeyText_ = 0;
+    renderedVoiceMuteHotkeyText_.clear();
     game::cancel_voice_mute_hotkey_capture();
-}
-
-void OnlineApp::voice_pressed(ModContext*, void* data) {
-    static_cast<OnlineApp*>(data)->open_voice_window();
 }
 
 void OnlineApp::mute_hotkey_pressed(ModContext*, void*) {
@@ -2368,14 +2273,6 @@ void OnlineApp::voice_input_set(ModContext*, void* data, const UiControlValue* v
     const char* name = value->int_value == 0 ? "" :
         app.voiceInputLabels_[static_cast<size_t>(value->int_value)].c_str();
     svc_config->set_string(mod_ctx, app.config_.voiceInput, name);
-}
-
-void OnlineApp::player_options_pressed(ModContext*, void* data) {
-    static_cast<OnlineApp*>(data)->open_player_options_window();
-}
-
-void OnlineApp::speedrun_pressed(ModContext*, void* data) {
-    static_cast<OnlineApp*>(data)->open_speedrun_window();
 }
 
 bool OnlineApp::speedrun_unavailable(ModContext*, void* data) {
@@ -2823,6 +2720,7 @@ ModResult OnlineApp::update_window(ModContext*, void* data, ModError*) {
 
 void OnlineApp::window_closed(ModContext*, UiWindowHandle, void* data) {
     auto& app = *static_cast<OnlineApp*>(data);
+    app.clear_voice_hotkey_editor();
     app.window_ = 0;
     app.windowStatus_ = 0;
     app.windowPlayersEmpty_ = 0;
@@ -2830,10 +2728,6 @@ void OnlineApp::window_closed(ModContext*, UiWindowHandle, void* data) {
     app.manualPeerButtonElements_.clear();
     app.manualSyncFlagsButton_ = 0;
     app.manualSyncWarpButton_ = 0;
-}
-
-void OnlineApp::settings_window_closed(ModContext*, UiWindowHandle, void* data) {
-    static_cast<OnlineApp*>(data)->settingsWindow_ = 0;
 }
 
 void OnlineApp::sync_window_closed(ModContext*, UiWindowHandle, void* data) {
@@ -2879,9 +2773,6 @@ void OnlineApp::reset_player_options(ModContext*, void* data) {
 }
 
 void OnlineApp::open_pressed(ModContext*, void* data) { static_cast<OnlineApp*>(data)->open_window(); }
-void OnlineApp::settings_pressed(ModContext*, void* data) {
-    static_cast<OnlineApp*>(data)->open_settings_window();
-}
 void OnlineApp::sync_menu_pressed(ModContext*, void* data) {
     static_cast<OnlineApp*>(data)->open_sync_window();
 }
