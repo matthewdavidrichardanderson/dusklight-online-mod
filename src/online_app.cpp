@@ -1089,6 +1089,10 @@ void OnlineApp::shutdown() {
         svc_ui->window_close(mod_ctx, advancedWindow_);
         advancedWindow_ = 0;
     }
+    if (lobbyWindow_ != 0) {
+        svc_ui->window_close(mod_ctx, lobbyWindow_);
+        lobbyWindow_ = 0;
+    }
     if (window_ != 0) {
         svc_ui->window_close(mod_ctx, window_);
         window_ = 0;
@@ -1472,6 +1476,23 @@ void OnlineApp::open_sync_window() {
     svc_ui->window_push(mod_ctx, &desc, &syncWindow_);
 }
 
+void OnlineApp::open_lobby_window(ConnectionRole role) {
+    if (lobbyWindow_ != 0) return;
+    connectionRole_ = role;
+    static UiTabDesc tab;
+    tab = UI_TAB_DESC_INIT;
+    tab.title = role == ConnectionRole::Host ? "Host lobby" : "Join lobby";
+    tab.build = &OnlineApp::build_lobby_tab;
+    tab.user_data = this;
+    UiWindowDesc desc = UI_WINDOW_DESC_INIT;
+    desc.tabs = &tab;
+    desc.tab_count = 1;
+    desc.rcss = kOnlineWindowRcss;
+    desc.on_closed = &OnlineApp::lobby_window_closed;
+    desc.user_data = this;
+    svc_ui->window_push(mod_ctx, &desc, &lobbyWindow_);
+}
+
 void OnlineApp::open_advanced_window() {
     if (advancedWindow_ != 0) return;
     UiTabDesc tab = UI_TAB_DESC_INIT;
@@ -1709,9 +1730,9 @@ void OnlineApp::join_direct() {
     }
 }
 
-void OnlineApp::connect_cloud_lobby(ConnectionRole role) {
+void OnlineApp::connect_cloud_lobby() {
     if (transport_.status().enabled) return;
-    const bool hosting = role == ConnectionRole::Host;
+    const bool hosting = connectionRole_ == ConnectionRole::Host;
     relayHostIntent_ = false;
     net::CloudRoomConfig cloud;
     cloud.name = string_value(config_.playerName);
@@ -1887,49 +1908,34 @@ ModResult OnlineApp::update_panel(ModContext*, void* data, ModError*) {
 }
 
 ModResult OnlineApp::build_session_tab(ModContext*, UiWindowHandle, UiElementHandle left,
-                                       UiElementHandle right, void* data, ModError* error) {
-    auto& app = *static_cast<OnlineApp*>(data);
-    app.manualPeerButtonElements_.clear();
-    app.manualSyncFlagsButton_ = 0;
-    app.manualSyncWarpButton_ = 0;
-    svc_ui->elem_set_class(mod_ctx, left, "online-session-pane", true);
-    svc_ui->elem_set_class(mod_ctx, left, "online-lobby-choice-pane", true);
-    const auto add_group = [left, right, data](const char* label, UiGroupBuildFn build) {
-        UiGroupDesc group = UI_GROUP_DESC_INIT;
-        group.label = label;
-        group.build = build;
-        group.user_data = data;
-        svc_ui->pane_add_group(mod_ctx, left, right, &group, nullptr);
-    };
-
-    svc_ui->pane_add_section(mod_ctx, left, "PLAY");
-    add_group("Host lobby", &OnlineApp::build_cloud_lobby_settings<ConnectionRole::Host>);
-    add_group("Join lobby", &OnlineApp::build_cloud_lobby_settings<ConnectionRole::Join>);
-    add_button(left, "Advanced", &OnlineApp::advanced_pressed, &app);
-    add_button(left, "Disconnect", &OnlineApp::disconnect_pressed, &app,
-               &OnlineApp::session_inactive, nullptr, "online-danger-action");
-
-    svc_ui->pane_add_section(mod_ctx, left, "Session");
-    add_group("Lobby status", &OnlineApp::build_lobby_status);
-    add_button(left, "Session options", &OnlineApp::settings_pressed, &app);
-    add_button(left, "Manual sync", &OnlineApp::sync_menu_pressed, &app,
-               &OnlineApp::sync_menu_unavailable);
-    svc_ui->pane_add_section(mod_ctx, left, "Misc");
-    add_button(left, "Voice chat", &OnlineApp::voice_pressed, &app);
-    add_button(left, "Cosmetic options", &OnlineApp::player_options_pressed, &app);
-    add_button(left, "Speedrun options", &OnlineApp::speedrun_pressed, &app,
-               &OnlineApp::speedrun_unavailable);
-
-    return build_lobby_status(mod_ctx, right, data, error);
-}
-
-ModResult OnlineApp::build_lobby_status(ModContext*, UiElementHandle right, void* data, ModError*) {
+                                       UiElementHandle right, void* data, ModError*) {
     auto& app = *static_cast<OnlineApp*>(data);
     app.windowStatus_ = 0;
     app.windowPlayersEmpty_ = 0;
     app.windowPlayersEmptyVisible_ = true;
     for (auto& slot : app.inlineKickRows_) slot = {};
-    svc_ui->elem_set_class(mod_ctx, right, "online-form-pane", false);
+    app.manualPeerButtonElements_.clear();
+    app.manualSyncFlagsButton_ = 0;
+    app.manualSyncWarpButton_ = 0;
+    svc_ui->elem_set_class(mod_ctx, left, "online-session-pane", true);
+
+    svc_ui->pane_add_section(mod_ctx, left, "PLAY");
+    add_button(left, "Host lobby", &OnlineApp::host_lobby_pressed, &app);
+    add_button(left, "Join lobby", &OnlineApp::join_lobby_pressed, &app);
+    add_button(left, "Advanced", &OnlineApp::advanced_pressed, &app);
+    add_button(left, "Disconnect", &OnlineApp::disconnect_pressed, &app,
+               &OnlineApp::session_inactive, nullptr, "online-danger-action");
+
+    svc_ui->pane_add_section(mod_ctx, left, "Session");
+    add_button(left, "Session options", &OnlineApp::settings_pressed, &app);
+    add_button(left, "Manual sync", &OnlineApp::sync_menu_pressed, &app,
+               &OnlineApp::sync_menu_unavailable);
+    svc_ui->pane_add_section(mod_ctx, left, "Misc");
+    add_button(left, "Cosmetic options", &OnlineApp::player_options_pressed, &app);
+    add_button(left, "Voice chat", &OnlineApp::voice_pressed, &app);
+    add_button(left, "Speedrun options", &OnlineApp::speedrun_pressed, &app,
+               &OnlineApp::speedrun_unavailable);
+
     svc_ui->elem_set_class(mod_ctx, right, "online-session-pane", true);
     svc_ui->pane_add_section(mod_ctx, right, "Status");
     const std::string status = app.dashboard_rml();
@@ -2169,24 +2175,21 @@ ModResult OnlineApp::build_sync_tab(ModContext*, UiWindowHandle, UiElementHandle
     return MOD_OK;
 }
 
-template <OnlineApp::ConnectionRole Role>
-ModResult OnlineApp::build_cloud_lobby_settings(ModContext*, UiElementHandle pane,
-                                               void* data, ModError*) {
+ModResult OnlineApp::build_lobby_tab(ModContext*, UiWindowHandle, UiElementHandle left,
+                                     UiElementHandle right, void* data, ModError*) {
     auto& app = *static_cast<OnlineApp*>(data);
-    app.windowStatus_ = 0;
-    app.windowPlayersEmpty_ = 0;
-    for (auto& slot : app.inlineKickRows_) slot = {};
-
-    constexpr bool hosting = Role == ConnectionRole::Host;
-    svc_ui->elem_set_class(mod_ctx, pane, "online-session-pane", false);
-    svc_ui->elem_set_class(mod_ctx, pane, "online-form-pane", true);
-    svc_ui->pane_add_section(mod_ctx, pane, "Cloudflare lobby");
-    add_button(pane, hosting ? "Host lobby" : "Join lobby",
-               [](ModContext*, void* data) { static_cast<OnlineApp*>(data)->connect_cloud_lobby(Role); },
+    const bool hosting = app.connectionRole_ == ConnectionRole::Host;
+    svc_ui->elem_set_class(mod_ctx, left, "online-form-pane", true);
+    add_form_string(left, "Player name", app.config_.playerName, 32);
+    add_form_string(left, "Lobby name", app.config_.relayRoom, 64);
+    add_form_string(left, "Lobby code", app.config_.lobbyCode, 128);
+    add_button(left, hosting ? "Host lobby" : "Join lobby", &OnlineApp::connect_cloud_pressed,
                &app, &OnlineApp::session_active, nullptr, "online-primary-action");
-    add_form_string(pane, "Player name", app.config_.playerName, 32);
-    add_form_string(pane, "Lobby name", app.config_.relayRoom, 64);
-    add_form_string(pane, "Lobby code", app.config_.lobbyCode, 128);
+    svc_ui->pane_add_section(mod_ctx, right, "Cloudflare lobby");
+    svc_ui->pane_add_text(mod_ctx, right,
+        hosting ? "Choose a lobby code of 6 to 128 characters. Share the lobby name and code with your players."
+                : "Enter the exact lobby name and code shared by your host.",
+        nullptr);
     return MOD_OK;
 }
 
@@ -2841,6 +2844,10 @@ void OnlineApp::sync_window_closed(ModContext*, UiWindowHandle, void* data) {
     app.manualSyncWarpButton_ = 0;
 }
 
+void OnlineApp::lobby_window_closed(ModContext*, UiWindowHandle, void* data) {
+    static_cast<OnlineApp*>(data)->lobbyWindow_ = 0;
+}
+
 void OnlineApp::advanced_window_closed(ModContext*, UiWindowHandle, void* data) {
     static_cast<OnlineApp*>(data)->advancedWindow_ = 0;
 }
@@ -2878,8 +2885,17 @@ void OnlineApp::settings_pressed(ModContext*, void* data) {
 void OnlineApp::sync_menu_pressed(ModContext*, void* data) {
     static_cast<OnlineApp*>(data)->open_sync_window();
 }
+void OnlineApp::host_lobby_pressed(ModContext*, void* data) {
+    static_cast<OnlineApp*>(data)->open_lobby_window(ConnectionRole::Host);
+}
+void OnlineApp::join_lobby_pressed(ModContext*, void* data) {
+    static_cast<OnlineApp*>(data)->open_lobby_window(ConnectionRole::Join);
+}
 void OnlineApp::advanced_pressed(ModContext*, void* data) {
     static_cast<OnlineApp*>(data)->open_advanced_window();
+}
+void OnlineApp::connect_cloud_pressed(ModContext*, void* data) {
+    static_cast<OnlineApp*>(data)->connect_cloud_lobby();
 }
 void OnlineApp::menu_selected(ModContext*, void* data) { static_cast<OnlineApp*>(data)->open_window(); }
 void OnlineApp::disconnect_pressed(ModContext*, void* data) { static_cast<OnlineApp*>(data)->disconnect(); }
