@@ -1568,22 +1568,25 @@ float closed_chat_line_alpha(const ChatLine& line,
         0.0f, 1.0f);
 }
 
+float chat_line_height(const ChatLine& line, float contentWidth) {
+    const float singleLineHeight = ImGui::GetTextLineHeight();
+    const std::string nameLabel = line.playerName + ":";
+    const float nameWidth = ImGui::CalcTextSize(nameLabel.c_str()).x;
+    const float messageWidth = std::max(
+        1.0f, contentWidth - nameWidth - ImGui::GetStyle().ItemSpacing.x);
+    const float messageHeight = chat_has_emoji(line.text) &&
+                                chat_emoji_atlas_texture() != 0 ?
+        layout_chat_emojis(line.text, messageWidth).rows.size() * singleLineHeight :
+        ImGui::CalcTextSize(line.text.c_str(), nullptr, false, messageWidth).y;
+    return std::max(singleLineHeight, messageHeight);
+}
+
 float chat_history_content_height(size_t firstVisible) {
     const float contentWidth = std::max(1.0f, ImGui::GetContentRegionAvail().x);
-    const float singleLineHeight = ImGui::GetTextLineHeight();
     float totalHeight = 0.0f;
     for (size_t index = firstVisible; index < sChatLines.size(); ++index) {
-        const ChatLine& line = sChatLines[index];
-        const std::string nameLabel = line.playerName + ":";
-        const float nameWidth = ImGui::CalcTextSize(nameLabel.c_str()).x;
-        const float messageWidth = std::max(
-            1.0f, contentWidth - nameWidth - ImGui::GetStyle().ItemSpacing.x);
-        const float messageHeight = chat_has_emoji(line.text) &&
-                                    chat_emoji_atlas_texture() != 0 ?
-            layout_chat_emojis(line.text, messageWidth).rows.size() * singleLineHeight :
-            ImGui::CalcTextSize(line.text.c_str(), nullptr, false, messageWidth).y;
         if (index != firstVisible) totalHeight += ImGui::GetStyle().ItemSpacing.y;
-        totalHeight += std::max(singleLineHeight, messageHeight);
+        totalHeight += chat_line_height(sChatLines[index], contentWidth);
     }
     return totalHeight;
 }
@@ -1717,11 +1720,8 @@ void draw_imgui_chat() {
         ImVec2(gameRect.pos.x + 16.0f * resolutionScale,
                gameRect.pos.y + gameRect.size.y - 18.0f * resolutionScale),
         ImGuiCond_Always, ImVec2(0.0f, 1.0f));
-    ImGui::SetNextWindowSize(
-        ImVec2(width, sChatInputActive ? activeHeight : 0.0f), ImGuiCond_Always);
-    const float closedAlpha = sChatInputActive || sChatLines.empty() ?
-        1.0f : closed_chat_line_alpha(sChatLines.back(), now);
-    ImGui::SetNextWindowBgAlpha(sChatInputActive ? 0.72f : 0.48f * closedAlpha);
+    ImGui::SetNextWindowSize(ImVec2(width, activeHeight), ImGuiCond_Always);
+    ImGui::SetNextWindowBgAlpha(sChatInputActive ? 0.72f : 0.0f);
     const ImGuiStyle& style = ImGui::GetStyle();
     ImGui::PushStyleVar(ImGuiStyleVar_WindowRounding, 2.0f * resolutionScale);
     ImGui::PushStyleVar(ImGuiStyleVar_WindowBorderSize, 0.0f);
@@ -1751,8 +1751,7 @@ void draw_imgui_chat() {
     ImGuiWindowFlags flags = ImGuiWindowFlags_NoDecoration | ImGuiWindowFlags_NoMove |
         ImGuiWindowFlags_NoSavedSettings | ImGuiWindowFlags_NoFocusOnAppearing;
     if (!sChatInputActive) {
-        flags |= ImGuiWindowFlags_AlwaysAutoResize | ImGuiWindowFlags_NoInputs |
-                 ImGuiWindowFlags_NoNav;
+        flags |= ImGuiWindowFlags_NoInputs | ImGuiWindowFlags_NoNav;
     }
 
     if (ImGui::Begin("Online Chat", nullptr, flags)) {
@@ -1769,13 +1768,29 @@ void draw_imgui_chat() {
         if (sChatInputActive) {
             ImGui::BeginChild("##OnlineChatHistory", ImVec2(0.0f, historyHeight), false,
                               ImGuiWindowFlags_NoSavedSettings);
-            if (!sChatLines.empty()) {
-                const float contentHeight = chat_history_content_height(firstVisible);
-                const float availableHeight = ImGui::GetContentRegionAvail().y;
-                if (contentHeight < availableHeight) {
-                    ImGui::SetCursorPosY(
-                        ImGui::GetCursorPosY() + availableHeight - contentHeight);
-                }
+        }
+        std::vector<float> lineTops, lineHeights;
+        if (!sChatLines.empty() && sChatInputActive) {
+            const float contentHeight = chat_history_content_height(firstVisible);
+            const float availableHeight = ImGui::GetContentRegionAvail().y;
+            if (contentHeight < availableHeight) {
+                ImGui::SetCursorPosY(
+                    ImGui::GetCursorPosY() + availableHeight - contentHeight);
+            }
+        } else if (!sChatLines.empty()) {
+            // Anchor every line to the bottom edge. A line's position depends
+            // only on the lines newer than it, so older lines leaving never
+            // move the rest.
+            const float lineWidth = std::max(1.0f, ImGui::GetContentRegionAvail().x);
+            float y = ImGui::GetCursorPosY() + ImGui::GetContentRegionAvail().y;
+            lineTops.resize(sChatLines.size() - firstVisible);
+            lineHeights.resize(lineTops.size());
+            for (size_t index = sChatLines.size(); index > firstVisible; --index) {
+                const float height = chat_line_height(sChatLines[index - 1], lineWidth);
+                y -= height;
+                lineTops[index - 1 - firstVisible] = std::round(y);
+                lineHeights[index - 1 - firstVisible] = height;
+                y -= ImGui::GetStyle().ItemSpacing.y;
             }
         }
 
@@ -1784,6 +1799,27 @@ void draw_imgui_chat() {
             float alpha = 1.0f;
             if (!sChatInputActive) {
                 alpha = closed_chat_line_alpha(sChatLines[index], now);
+                const size_t slot = index - firstVisible;
+                ImGui::SetCursorPosY(lineTops[slot]);
+                // Neighbouring strips share one pixel-snapped boundary at the
+                // midpoint between lines, so no seam shows between them.
+                const float halfSpacing = ImGui::GetStyle().ItemSpacing.y * 0.5f;
+                const float screenOffset = ImGui::GetCursorScreenPos().y - lineTops[slot];
+                const auto midpoint = [&](size_t k) {
+                    return (lineTops[k] + lineHeights[k] + lineTops[k + 1]) * 0.5f;
+                };
+                const float stripTop = slot == 0 ?
+                    lineTops[slot] - halfSpacing : midpoint(slot - 1);
+                const float stripBottom = slot + 1 == lineTops.size() ?
+                    lineTops[slot] + lineHeights[slot] + halfSpacing : midpoint(slot);
+                ImDrawList* drawList = ImGui::GetWindowDrawList();
+                drawList->PushClipRectFullScreen();
+                drawList->AddRectFilled(
+                    ImVec2(ImGui::GetWindowPos().x, std::round(screenOffset + stripTop)),
+                    ImVec2(ImGui::GetWindowPos().x + ImGui::GetWindowSize().x,
+                           std::round(screenOffset + stripBottom)),
+                    IM_COL32(4, 5, 6, static_cast<int>(122.0f * alpha)));
+                drawList->PopClipRect();
             }
             draw_chat_line(sChatLines[index], index, alpha);
         }
