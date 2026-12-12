@@ -688,7 +688,7 @@ bool build_local_pose(uint32_t sequence, bool manualSyncReady,
         {"audio_events", audio_json(audioEvents)},
         {"active_audio_events", audio_json(activeAudioEvents)},
     };
-    if (semanticGameplay && sendMidna && !matrixStreamingEnabled && !transforming) {
+    if (semanticGameplay && sendMidna && !matrixStreamingEnabled) {
         capture_semantic_midna(state, *link);
     }
     if (semanticGameplay && spinnerVisualValid) {

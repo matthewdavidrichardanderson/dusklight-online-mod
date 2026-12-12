@@ -3868,7 +3868,7 @@ void GameAdapter::update(bool syncFlagsEnabled, bool syncWorldEnabled, bool remo
         for (auto& [peerId, pose] : presentedPoses_) {
             pose.semanticMidna.reset();
             const auto samples = midnaSamples_.find(peerId);
-            if (samples != midnaSamples_.end() && !pose.isTransforming &&
+            if (samples != midnaSamples_.end() &&
                 pose.visualMode == dusk::multiplayer::PeerPoseSnapshot::VisualMode::SemanticGameplay) {
                 const auto after = samples->second.upper_bound(pose.sequence);
                 if (after != samples->second.begin()) {

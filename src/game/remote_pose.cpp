@@ -984,7 +984,7 @@ bool decode_peer_pose(const json& message, const std::string& peerId,
         pose.midnaHairDraw = false;
         pose.midnaShadowForm = false;
         pose.semanticMidna.reset();
-        if (!pose.isTransforming && pose.visualMode == PeerPoseSnapshot::VisualMode::SemanticGameplay) {
+        if (pose.visualMode == PeerPoseSnapshot::VisualMode::SemanticGameplay) {
             pose.semanticMidna = decode_semantic_midna(state);
             if (pose.semanticMidna && !pose.isWolf &&
                 pose.semanticMidna->form != SemanticMidnaPose::Form::Shadow) {
