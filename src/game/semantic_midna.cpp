@@ -7,6 +7,8 @@
 #include "d/actor/d_a_remote_link.h"
 #include "d/d_particle.h"
 #include "dusk/frame_interpolation.h"
+#include "dusk/multiplayer/remote_link_dummy.hpp"
+#include <map>
 #include "JSystem/J3DGraphAnimator/J3DMtxBuffer.h"
 #include "JSystem/J3DGraphAnimator/J3DMaterialAnm.h"
 #include "JSystem/JKernel/JKRExpHeap.h"
@@ -18,7 +20,9 @@
 #include "res/Object/Wmdl.h"
 
 #include <algorithm>
+#include <map>
 #include <limits>
+#include <string_view>
 
 namespace {
 
@@ -36,7 +40,6 @@ constexpr std::array<u16, 8> kRiderArmJoints{
     S_MD_JNT_SHOULDER_L_e, S_MD_JNT_ARM_L1_e, S_MD_JNT_ARM_L2_e, S_MD_JNT_HAND_L_e,
     S_MD_JNT_SHOULDER_R_e, S_MD_JNT_ARM_R1_e, S_MD_JNT_ARM_R2_e, S_MD_JNT_HAND_R_e,
 };
-
 cXyz offset_position(const cXyz& root, const std::array<float, 3>& offset) {
     return cXyz(root.x + offset[0], root.y + offset[1], root.z + offset[2]);
 }
@@ -112,9 +115,18 @@ public:
     void calc(J3DMaterial* material) const override {
         J3DMaterialAnm::calc(material);
         if (!offset_) return;
+        bool eyeMatrix = false;
         for (u32 index = 0; index < 8; ++index) {
             if (!getTexMtxAnm(index).getAnmFlag()) continue;
             if (auto* matrix = material->getTexMtx(index)) {
+                auto& srt = matrix->getTexMtxInfo().mSRT;
+                srt.mTranslationX = (*offset_)[0];
+                srt.mTranslationY = (*offset_)[1];
+                eyeMatrix = true;
+            }
+        }
+        if (!eyeMatrix) {
+            if (auto* matrix = material->getTexMtx(0)) {
                 auto& srt = matrix->getTexMtxInfo().mSRT;
                 srt.mTranslationX = (*offset_)[0];
                 srt.mTranslationY = (*offset_)[1];
@@ -166,14 +178,101 @@ float playback_frame(const J3DAnmBase& animation, float frame) {
     return std::clamp(frame, 0.0f, end);
 }
 
+// Midna's host animator cross-fades into a newly started clip: each tick it
+// blends its previous result with the new clip sample (rotations as quaternions,
+// translation and scale linearly) by a per-tick factor. Keep the same per-joint
+// state so the receiver reproduces the blend from the clips and one factor.
+struct MorphJoint {
+    J3DTransformInfo transform{};
+    std::array<float, 4> rotation{};  // x, y, z, w
+    bool valid = false;
+};
+
+struct MorphState {
+    std::array<MorphJoint, 64> committed{};
+    std::array<MorphJoint, 64> current{};
+    uint32_t tick = 0;
+    bool started = false;
+};
+
+std::map<const void*, MorphState> sMorphStates;
+
+std::array<float, 4> euler_to_quaternion(s16 x, s16 y, s16 z) {
+    constexpr float toRadians = 3.14159265358979f / 32768.0f;
+    const float halfX = static_cast<float>(x / 2) * toRadians;
+    const float halfY = static_cast<float>(y / 2) * toRadians;
+    const float halfZ = static_cast<float>(z / 2) * toRadians;
+    const float cosX = std::cos(halfX), cosY = std::cos(halfY), cosZ = std::cos(halfZ);
+    const float sinX = std::sin(halfX), sinY = std::sin(halfY), sinZ = std::sin(halfZ);
+    const float cyz = cosY * cosZ;
+    const float syz = sinY * sinZ;
+    return {sinX * cyz - cosX * syz,
+            cosZ * (cosX * sinY) + sinZ * (sinX * cosY),
+            sinZ * (cosX * cosY) - cosZ * (sinX * sinY),
+            cosX * cyz + sinX * syz};
+}
+
+std::array<float, 4> lerp_quaternion(const std::array<float, 4>& from,
+                                     const std::array<float, 4>& to, float t) {
+    const float dot = from[0] * to[0] + from[1] * to[1] + from[2] * to[2] + from[3] * to[3];
+    std::array<float, 4> result;
+    for (size_t i = 0; i < 4; ++i) {
+        result[i] = dot < 0.0f ? -t * (from[i] + to[i]) + from[i] : -t * (from[i] - to[i]) + from[i];
+    }
+    return result;
+}
+
+void quaternion_to_matrix(const std::array<float, 4>& q, Mtx matrix) {
+    const float scale = 2.0f / (q[0] * q[0] + q[1] * q[1] + q[2] * q[2] + q[3] * q[3]);
+    const float xs = q[0] * scale, ys = q[1] * scale, zs = q[2] * scale;
+    const float wx = q[3] * xs, wy = q[3] * ys, wz = q[3] * zs;
+    const float xx = q[0] * xs, xy = q[0] * ys, xz = q[0] * zs;
+    const float yy = q[1] * ys, yz = q[1] * zs, zz = q[2] * zs;
+    matrix[0][0] = 1.0f - (yy + zz); matrix[0][1] = xy - wz;          matrix[0][2] = xz + wy;          matrix[0][3] = 0.0f;
+    matrix[1][0] = xy + wz;          matrix[1][1] = 1.0f - (xx + zz); matrix[1][2] = yz - wx;          matrix[1][3] = 0.0f;
+    matrix[2][0] = xz - wy;          matrix[2][1] = yz + wx;          matrix[2][2] = 1.0f - (xx + yy); matrix[2][3] = 0.0f;
+}
+
+// Applies a blended joint the way the host's animator does: rotation from the
+// blended quaternion, with the sampled translation and scale.
+void apply_blended_joint(J3DModel& model, u16 joint, const MorphJoint& blended) {
+    const auto& info = blended.transform;
+    Mtx local;
+    quaternion_to_matrix(blended.rotation, local);
+    const bool unitScale = std::abs(info.mScale.x - 1.0f) < 0.00001f &&
+                           std::abs(info.mScale.y - 1.0f) < 0.00001f &&
+                           std::abs(info.mScale.z - 1.0f) < 0.00001f;
+    model.setScaleFlag(joint, unitScale ? 1 : 0);
+    local[0][3] = info.mTranslate.x;
+    local[1][3] = info.mTranslate.y;
+    local[2][3] = info.mTranslate.z;
+    const float scale[3] = {info.mScale.x, info.mScale.y, info.mScale.z};
+    const bool compensate = model.getModelData()->getJointNodePointer(joint)->getScaleCompensate() == 1;
+    for (size_t row = 0; row < 3; ++row) {
+        for (size_t column = 0; column < 3; ++column) {
+            if (!unitScale) local[row][column] *= scale[column];
+            if (compensate) {
+                const float parent = column == 0 ? J3DSys::mParentS.x :
+                                     column == 1 ? J3DSys::mParentS.y : J3DSys::mParentS.z;
+                local[row][column] *= 1.0f / parent;
+            }
+        }
+    }
+    Mtx world;
+    MTXConcat(J3DSys::mCurrentMtx, local, world);
+    mDoMtx_copy(world, J3DSys::mCurrentMtx);
+    model.setAnmMtx(joint, J3DSys::mCurrentMtx);
+    J3DSys::mParentS = info.mScale;
+}
+
 // Select layers during the normal joint traversal. Each clip is sampled
 // independently, so the driver never changes a live host actor's animator.
 class MidnaJointCalc final : public J3DMtxCalc {
 public:
     MidnaJointCalc(const SemanticMidnaPose& pose, J3DAnmTransform& body,
-                   J3DAnmTransform* upper, J3DAnmTransform* face)
+                   J3DAnmTransform* upper, J3DAnmTransform* face, MorphState& morph)
         : pose_(pose), upper_(upper ? upper : &body), face_(face),
-          active_(&body) {}
+          active_(&body), morph_(morph) {}
 
     void init(const Vec& scale, const Mtx& base) override {
         J3DMtxCalcJ3DSysInitMaya::init(scale, base);
@@ -189,7 +288,33 @@ public:
             transform.mScale.y *= pose_.hairScale[index + 1];
             transform.mScale.z *= pose_.hairScale[index + 2];
         }
-        J3DMtxCalcCalcTransformMaya::calcTransform(transform);
+        if (joint >= morph_.current.size()) {
+            J3DMtxCalcCalcTransformMaya::calcTransform(transform);
+            return;
+        }
+        MorphJoint& now = morph_.current[joint];
+        const MorphJoint& before = morph_.committed[joint];
+        const auto rotation = euler_to_quaternion(transform.mRotation.x, transform.mRotation.y,
+                                                  transform.mRotation.z);
+        if (!pose_.morph || !before.valid) {
+            now = {transform, rotation, true};
+            J3DMtxCalcCalcTransformMaya::calcTransform(transform);
+            return;
+        }
+        const float keep = 1.0f - *pose_.morph / 255.0f;
+        const float take = *pose_.morph / 255.0f;
+        MorphJoint blended;
+        blended.valid = true;
+        blended.rotation = lerp_quaternion(before.rotation, rotation, take);
+        blended.transform = transform;
+        blended.transform.mTranslate.x = before.transform.mTranslate.x * keep + transform.mTranslate.x * take;
+        blended.transform.mTranslate.y = before.transform.mTranslate.y * keep + transform.mTranslate.y * take;
+        blended.transform.mTranslate.z = before.transform.mTranslate.z * keep + transform.mTranslate.z * take;
+        blended.transform.mScale.x = before.transform.mScale.x * keep + transform.mScale.x * take;
+        blended.transform.mScale.y = before.transform.mScale.y * keep + transform.mScale.y * take;
+        blended.transform.mScale.z = before.transform.mScale.z * keep + transform.mScale.z * take;
+        now = blended;
+        apply_blended_joint(*j3dSys.getModel(), joint, blended);
     }
 
     int afterJoint(J3DJoint* joint, int phase) {
@@ -207,6 +332,7 @@ public:
             std::swap(active_, face_);
         }
 
+        auto* driver = j3dSys.getModel();
         mDoMtx_stack_c::copy(J3DSys::mCurrentMtx);
         if (number == S_MD_JNT_HEAD_e) {
             mDoMtx_stack_c::YrotM(-pose_.bodyAngles[1]);
@@ -229,7 +355,7 @@ public:
         } else {
             return 1;
         }
-        j3dSys.getModel()->setAnmMtx(number, mDoMtx_stack_c::get());
+        driver->setAnmMtx(number, mDoMtx_stack_c::get());
         mDoMtx_copy(mDoMtx_stack_c::get(), J3DSys::mCurrentMtx);
         return 1;
     }
@@ -239,6 +365,7 @@ private:
     J3DAnmTransform* upper_;
     J3DAnmTransform* face_;
     J3DAnmTransform* active_;
+    MorphState& morph_;
 };
 
 int midna_joint_callback(J3DJoint* joint, int phase) {
@@ -269,23 +396,52 @@ void forget_skin(J3DModel* model) {
     }
 }
 
-void rebase_presented_skin(J3DModel* model, const Mtx correction) {
+void read_presented_matrix(MtxP source, Mtx value) {
+    if (!dusk::frame_interp::lookup_replacement(source, value)) mDoMtx_copy(source, value);
+}
+
+void rebase_presented_matrix(MtxP source, const Mtx correction) {
+    Mtx interpolated;
+    read_presented_matrix(source, interpolated);
+    Mtx adjusted;
+    MTXConcat(correction, interpolated, adjusted);
+    dusk::frame_interp::override_replacement(source, adjusted);
+}
+
+void rebase_presented_skin(J3DModel* model, const Mtx correction, const MtxP armCorrection = nullptr) {
     if (model == nullptr) return;
-    const auto rebase = [&correction](MtxP source) {
-        Mtx interpolated;
-        if (!dusk::frame_interp::lookup_replacement(source, interpolated)) {
-            mDoMtx_copy(source, interpolated);
-        }
-        Mtx adjusted;
-        MTXConcat(correction, interpolated, adjusted);
-        dusk::frame_interp::override_replacement(source, adjusted);
-    };
     auto* data = model->getModelData();
     for (u16 joint = 0; joint < data->getJointNum(); ++joint) {
-        rebase(model->getAnmMtx(joint));
+        const bool arm = armCorrection != nullptr && joint >= S_MD_JNT_SHOULDER_L_e &&
+                         joint <= S_MD_JNT_HAND_R_e;
+        rebase_presented_matrix(model->getAnmMtx(joint), arm ? armCorrection : correction);
     }
+    if (armCorrection == nullptr) {
+        for (u16 weight = 0; weight < data->getWEvlpMtxNum(); ++weight) {
+            rebase_presented_matrix(model->getWeightAnmMtx(weight), correction);
+        }
+        return;
+    }
+    // The shoulder can share a weight envelope with the torso. Blend the
+    // actual presented joints so two different attachment frames meet cleanly.
+    const auto* indices = data->getWEvlpMixMtxIndex();
+    const auto* weights = data->getWEvlpMixWeight();
     for (u16 weight = 0; weight < data->getWEvlpMtxNum(); ++weight) {
-        rebase(model->getWeightAnmMtx(weight));
+        Mtx envelope{};
+        for (u8 influence = 0; influence < data->getWEvlpMixMtxNum(weight); ++influence) {
+            const u16 jointIndex = *indices++;
+            const float ratio = *weights++;
+            Mtx joint, inverse, contribution;
+            read_presented_matrix(model->getAnmMtx(jointIndex), joint);
+            data->getInvJointMtx(jointIndex).to_host(inverse);
+            MTXConcat(joint, inverse, contribution);
+            for (size_t row = 0; row < 3; ++row) {
+                for (size_t column = 0; column < 4; ++column) {
+                    envelope[row][column] += contribution[row][column] * ratio;
+                }
+            }
+        }
+        dusk::frame_interp::override_replacement(model->getWeightAnmMtx(weight), envelope);
     }
 }
 
@@ -309,35 +465,41 @@ namespace dusklight_online::game {
 void capture_semantic_midna(nlohmann::json& state, daAlink_c& link) {
     auto* midna = daPy_py_c::getMidnaActor();
     if (midna == nullptr || midna->mpMorf == nullptr) return;
-    if (link.checkPlayerNoDraw()) {
-        // Camera hiding is an observation about this sender's rider only.
+    const bool cameraHidesMidna = link.checkPlayerNoDraw() &&
+        !midna->checkStateFlg1(static_cast<daMidna_c::daMidna_FLG1>(
+            daMidna_c::FLG1_SHADOW_MODEL_DRAW_DEMO_FORCE | daMidna_c::FLG1_UNK_1)) &&
+        !midna->checkStateFlg0(static_cast<daMidna_c::daMidna_FLG0>(
+            daMidna_c::FLG0_TAG_WAIT | daMidna_c::FLG0_UNK_100));
+    if (cameraHidesMidna || midna->mDemoMode == 0xB ||
+        midna->checkStateFlg0(daMidna_c::FLG0_UNK_400000) ||
+        midna->checkStateFlg1(daMidna_c::FLG1_UNK_20) ||
+        (midna->checkNoDraw() && !midna->checkShadowModelDrawSmode())) {
         state["midna_visual_v2"] = nullptr;
         return;
     }
-    if (midna->mDemoMode != 0 ||
-        midna->checkStateFlg0(daMidna_c::FLG0_UNK_400000) ||
-        midna->checkStateFlg1(daMidna_c::FLG1_UNK_20)) {
-        return;
-    }
 
-    const bool shadow = midna->checkShadowModelDraw();
-    if (shadow ? midna->checkShadowNoDraw() :
-                 (!link.checkWolf() || link.getMidnaModel() == nullptr || midna->checkNoDraw())) {
+    const bool shadow = midna->checkNoDraw() || midna->checkShadowModelDrawDemoForce() ||
+                        midna->mpModel == nullptr;
+    if (midna->mpShadowModel == nullptr || (!shadow && !link.checkWolf())) {
         return;
     }
 
     SemanticMidnaPose pose;
     pose.form = shadow ? SemanticMidnaPose::Form::Shadow :
-        (midna->checkWolfNoPos() ? SemanticMidnaPose::Form::Detached : SemanticMidnaPose::Form::Rider);
+        (midna->checkWolfNoPos() || midna->mDemoMode == 9 || midna->mDemoMode == 0x200 ||
+         midna->mpKago != nullptr ? SemanticMidnaPose::Form::Detached : SemanticMidnaPose::Form::Rider);
     pose.body = capture_bone_clip(midna->mBckHeap[0], midna->mpMorf->getFrame(),
                                   midna->mpMorf->getPlaySpeed());
+    // Poses that are not one of Midna's catalogued clips cannot be rebuilt.
     if (pose.body.animation == 0) return;
-    if (pose.form == SemanticMidnaPose::Form::Rider && link.mpLinkModel != nullptr &&
-        link.mpLinkModel->getModelData()->getJointNum() > WL_JNT_BACKBONE2_e) {
-        // The upper back carries the surface that the hands actually touch.
-        pose.riderArms = sample_rider_arms(midna->mpShadowModel,
-            link.mpLinkModel->getAnmMtx(WL_JNT_BACKBONE2_e));
-        pose.armsUseWolfBack = pose.riderArms.has_value();
+    // Her arms are not sent. The receiver places her at the wolf's saddle exactly as
+    // the host does and evaluates the clips, as it does for Link's own limbs.
+    // The host cross-fades into a newly started clip. Send its per-tick blend
+    // factor so the receiver can run the same blend on its own pose.
+    if (const float current = midna->mpMorf->mCurMorf; current < 1.0f) {
+        const float previous = midna->mpMorf->mPrevMorf;
+        const float factor = previous >= 1.0f ? 1.0f : (current - previous) / (1.0f - previous);
+        pose.morph = static_cast<uint8_t>(std::clamp(std::lround(factor * 255.0f), 0L, 255L));
     }
     pose.upper = capture_bone_clip(midna->mBckHeap[1], midna->mUpperBck.getFrame(),
                                    midna->mUpperBck.getPlaySpeed());
@@ -352,31 +514,59 @@ void capture_semantic_midna(nlohmann::json& state, daAlink_c& link) {
     if (!shadow && midna->mpFaceBtk != nullptr && midna->mBtkHeap.checkNoSetArcNo() &&
         !midna->mBtkHeap.checkNoSetIdx()) {
         pose.faceTexture = {midna->mBtkHeap.getIdx(), midna->mpFaceBtk->getFrame(), 0};
-        if (midna->mpEyeMatAnm[0] != nullptr && midna->mpEyeMatAnm[1] != nullptr) {
-            pose.eyeOffset = {midna->mpEyeMatAnm[0]->mOldTransX, midna->mpEyeMatAnm[0]->mOldTransY,
-                              midna->mpEyeMatAnm[1]->mOldTransX, midna->mpEyeMatAnm[1]->mOldTransY};
-        }
+    }
+    if (!shadow && midna->mpEyeMatAnm[0] != nullptr && midna->mpEyeMatAnm[1] != nullptr) {
+        pose.eyeOffset = {midna->mpEyeMatAnm[0]->mOldTransX, midna->mpEyeMatAnm[0]->mOldTransY,
+                          midna->mpEyeMatAnm[1]->mOldTransX, midna->mpEyeMatAnm[1]->mOldTransY};
     }
     pose.drawMask = !midna->checkNoMaskDraw();
-    pose.drawHair = !midna->checkStateFlg1(daMidna_c::FLG1_UNK_40) &&
+    pose.castGroundShadow = !shadow && !link.checkMidnaRide() &&
+                            !midna->checkStateFlg1(daMidna_c::FLG1_SHADOW_NO_DRAW);
+    auto* hairHand = shadow ? midna->mpShadowHairhandBmd : midna->mpHairhandBmd;
+    pose.drawHair = hairHand != nullptr && !midna->checkStateFlg1(daMidna_c::FLG1_UNK_40) &&
                     (shadow || !midna->checkStateFlg1(daMidna_c::FLG1_UNK_10));
     pose.absoluteHair = midna->checkStateFlg0(daMidna_c::FLG0_UNK_10000000);
     pose.hairFollowsTarget = pose.absoluteHair || midna->checkStateFlg0(daMidna_c::FLG0_UNK_200000);
     pose.faceStartsAtChin = midna->mJntNo == S_MD_JNT_CHIN_e;
     const auto* lockTarget = pose.hairFollowsTarget && link.checkWolf() ? link.getWolfLockActorEnd() : nullptr;
-    const bool extended = pose.absoluteHair ||
-        midna->checkSetAnime(2, daMidna_c::ANM_HAIR) ||
-        midna->checkSetAnime(2, daMidna_c::ANM_S_TAKES) ||
-        midna->checkSetAnime(2, daMidna_c::ANM_S_WAITS) ||
-        midna->checkSetAnime(2, daMidna_c::ANM_S_PACKAWAY) ||
-        midna->checkSetAnime(2, daMidna_c::ANM_GRABST) ||
-        midna->checkEndResetStateFlg0(daMidna_c::ERFLG0_UNK_40) ||
-        dComIfGp_checkPlayerStatus1(0, 0x800000);
-    pose.hairShape = extended ? (lockTarget != nullptr ? 2 : 1) : 0;
-    if (!shadow && pose.drawHair) {
-        pose.hairColors = {midna->field_0x6e0.r, midna->field_0x6e0.g, midna->field_0x6e0.b,
-                           midna->field_0x6e8.r, midna->field_0x6e8.g, midna->field_0x6e8.b,
+    if (pose.drawHair) {
+        pose.drawHair = false;
+        for (u8 i = 0; i < 3; ++i) {
+            if (auto* shape = material_shape(hairHand, i); shape && !shape->checkFlag(J3DShpFlag_Visible)) {
+                pose.hairShape = i;
+                pose.drawHair = true;
+                break;
+            }
+        }
+    }
+    if (!shadow) {
+        pose.tired = (midna->checkMidnaTired() || midna->checkForceTiredColor()) &&
+                     !midna->checkForceNormalColor();
+        GXColorS10 color = midna->field_0x6e0;
+        GXColor konst = midna->field_0x6e8;
+        if (midna->field_0x668 != nullptr) {
+            midna->field_0x668->getTevColorReg(0, &color);
+            midna->field_0x668->getTevKonstReg(0, &konst);
+        }
+        pose.hairColors = {color.r, color.g, color.b, konst.r, konst.g, konst.b,
                            midna->field_0x6ec.r, midna->field_0x6ec.g, midna->field_0x6ec.b};
+        if (midna->checkSetAnime(0, daMidna_c::ANM_RETURN) && midna->mpMorf->getEndFrame() > 0.0f) {
+            const auto fade = static_cast<s16>(-32.0f * midna->mpMorf->getFrame() /
+                                              midna->mpMorf->getEndFrame());
+            pose.lightTint = {fade, fade, fade};
+        } else if (link.getIceDamageWaitTimer() != 0 || link.checkFreezeDamage()) {
+            pose.lightTint = {link.tevStr.TevColor.r, link.tevStr.TevColor.g, link.tevStr.TevColor.b};
+            if (midna->field_0x668 == nullptr) {
+                const bool twilight = dKy_darkworld_check();
+                pose.hairColors = {(*pose.lightTint)[0], (*pose.lightTint)[1], (*pose.lightTint)[2],
+                    static_cast<s16>(twilight ? 180 : 255), static_cast<s16>(twilight ? 135 : 220),
+                    0, 0, 195, static_cast<s16>(twilight ? 195 : 235)};
+            }
+        }
+    } else if (midna->field_0x668 != nullptr) {
+        GXColorS10 tint;
+        midna->field_0x668->getTevColorReg(0, &tint);
+        pose.lightTint = {tint.r, tint.g, tint.b};
     }
     pose.hands = {static_cast<u8>(std::min<u16>(midna->mLeftHandShapeIdx, 0xFE)),
                   static_cast<u8>(std::min<u16>(midna->mRightHandShapeIdx, 0xFE))};
@@ -409,10 +599,17 @@ void capture_semantic_midna(nlohmann::json& state, daAlink_c& link) {
     if (link.checkWolf() && link.mEquipItem == 0x109 && link.field_0x0718 != nullptr) {
         pose.lockRadius = link.getSearchBallScale();
         pose.lockTextureFrame = link.field_0x0718->getFrame();
+        if (link.field_0x0724 != nullptr) {
+            pose.chargePalette = link.field_0x0724->getFrame() >= 0.5f ? 1 : 0;
+        }
     }
     if (link.checkWolf()) {
         for (size_t i = 0; i < std::min<size_t>(link.mWolfLockNum, pose.locks.size()); ++i) {
-            if (const auto* target = link.mWolfLockAcKeep[i].getActor()) {
+            if (auto* target = link.mWolfLockAcKeep[i].getActor()) {
+                // Other players are real on every client, but enemies and objects are
+                // not synced, so a charge effect on them would float over nothing.
+                std::string player;
+                if (!dusk::multiplayer::get_remote_link_dummy_peer_id_for_actor(target, &player)) continue;
                 const auto id = static_cast<u32>(fopAcM_GetID(target));
                 const auto offset = relative_position(target->eyePos, link.current.pos);
                 const auto sameTarget = [id](const auto& lock) { return lock.id == id; };
@@ -422,6 +619,10 @@ void capture_semantic_midna(nlohmann::json& state, daAlink_c& link) {
                 }
             }
         }
+        if (pose.lockCount > 0) {
+            pose.lockOrigin = {link.current.pos.x, link.current.pos.y, link.current.pos.z};
+            if (!pose.chargePalette) pose.chargePalette = dKy_darkworld_check() ? 1 : 0;
+        }
     }
     state["midna_visual_v2"] = encode_semantic_midna(pose);
 }
@@ -430,8 +631,17 @@ void capture_semantic_midna(nlohmann::json& state, daAlink_c& link) {
 
 void daRemoteLink_c::setSemanticMidna(std::optional<SemanticMidnaPose> pose) {
     if (mSemanticMidnaPose && (!pose || mSemanticMidnaPose->form != pose->form)) {
+        sMorphStates.erase(this);
         forgetSemanticMidnaMatrices();
         stopSemanticMidnaEffects();
+    } else if (mSemanticMidnaPose && pose &&
+               (mSemanticMidnaPose->drawHair != pose->drawHair ||
+                mSemanticMidnaPose->hairShape != pose->hairShape ||
+                mSemanticMidnaPose->hairFollowsTarget != pose->hairFollowsTarget)) {
+        if (svc_interp != nullptr) svc_interp->forget_mtx(mod_ctx, mSemanticMidnaHairJointMount);
+        mSemanticMidnaHairJointMountValid = false;
+        forget_skin((pose->form == SemanticMidnaPose::Form::Shadow ?
+                     mSemanticMidnaShadowParts : mSemanticMidnaRiderParts)[kHairHand]);
     }
     if (pose && !mSemanticMidnaSetupAttempted) {
         mSemanticMidnaSetupAttempted = true;
@@ -505,25 +715,52 @@ void daRemoteLink_c::setupSemanticMidna() {
     mDoExt_setCurrentHeap(previousHeap);
 
     if (mVisualState.form != FORM_WOLF) return;
-    const auto riderModel = [this](int resource, u32 flags) {
-        return initModel(static_cast<J3DModelData*>(convertOwnedObjectRes(resource)), 0, flags);
+    const auto riderModel = [this](int resource, u32 flags, u32 modelFlags) {
+        return initModel(static_cast<J3DModelData*>(convertOwnedObjectRes(resource)), modelFlags, flags);
     };
-    mSemanticMidnaBody = riderModel(dRes_ID_WMDL_BMD_MD_e, 0x1020200);
+    mSemanticMidnaBody = riderModel(dRes_ID_WMDL_BMD_MD_e, 0x1020200, 0);
     if (mSemanticMidnaBody != nullptr && mSemanticMidnaBody->getModelData()->getMaterialNum() > 3) {
         auto* previousHeap = mDoExt_setCurrentHeap(mpArcHeap);
+        auto* data = mSemanticMidnaBody->getModelData();
+        auto* textures = data->getTexture();
+        auto* names = data->getTextureName();
+        if (textures != nullptr && names != nullptr) {
+            for (u16 i = 0; i < textures->getNum(); ++i) {
+                const char* name = names->getName(i);
+                if (name != nullptr && std::string_view(name) == "midona_eyeball") {
+                    textures->getResTIMG(i)->maxLOD = 0;
+                }
+            }
+        }
         for (size_t eye = 0; eye < mSemanticMidnaEyes.size(); ++eye) {
             auto* animation = JKR_NEW MidnaEyeMaterial();
             if (animation == nullptr) continue;
             mSemanticMidnaEyes[eye] = animation;
             mSemanticMidnaBody->getModelData()->getMaterialNodePointer(2 + eye)->setMaterialAnm(animation);
         }
+        mSemanticMidnaEyeHighlight.entry(data, "midona_eye_Hlight");
         mDoExt_setCurrentHeap(previousHeap);
     }
     mSemanticMidnaRiderParts = {
-        riderModel(dRes_ID_WMDL_BMD_MD_MASK_e, 0x1000000),
-        riderModel(dRes_ID_WMDL_BMD_MD_HANDS_e, 0x1000000),
-        riderModel(dRes_ID_WMDL_BMD_MD_HAIR_HAND_e, 0x1000000),
+        riderModel(dRes_ID_WMDL_BMD_MD_MASK_e, 0x1000000, 0x80000),
+        riderModel(dRes_ID_WMDL_BMD_MD_HANDS_e, 0x1000000, 0x80000),
+        riderModel(dRes_ID_WMDL_BMD_MD_HAIR_HAND_e, 0x1000000, 0),
     };
+    constexpr std::array<int, 4> tiredResources{
+        dRes_ID_WMDL_BRK_MD_D_COLOR_e, dRes_ID_WMDL_BRK_MD_MASK_D_COLOR_e,
+        dRes_ID_WMDL_BRK_MD_HANDS_D_COLOR_e, dRes_ID_WMDL_BRK_MD_HAIR_HAND_D_COLOR_e,
+    };
+    const std::array<J3DModel*, 4> riderModels{mSemanticMidnaBody, mSemanticMidnaRiderParts[kMask],
+        mSemanticMidnaRiderParts[kHands], mSemanticMidnaRiderParts[kHairHand]};
+    for (size_t i = 0; i < riderModels.size(); ++i) {
+        if (riderModels[i] == nullptr) continue;
+        auto* animation = static_cast<J3DAnmTevRegKey*>(convertOwnedObjectRes(tiredResources[i]));
+        if (animation != nullptr) {
+            animation->searchUpdateMaterialID(riderModels[i]->getModelData());
+            animation->setFrame(1.0f);
+            mSemanticMidnaTiredMaterials[i] = animation;
+        }
+    }
     mSemanticMidnaLockDome = initModel(loadAramBmd(dRes_ID_ALANM_BMD_S_BALL_YAMI_e, 0x1C00), 0x200);
     if (mSemanticMidnaLockDome != nullptr) {
         mSemanticMidnaLockTexture = loadAramItemBtk(
@@ -556,50 +793,85 @@ J3DAnmBase* daRemoteLink_c::semanticMidnaAnimation(size_t slot, u16 resource, in
 }
 
 void daRemoteLink_c::forgetSemanticMidnaMatrices() {
-    if (svc_interp != nullptr) svc_interp->forget_mtx(mod_ctx, mSemanticMidnaRiderAnchor);
+    if (svc_interp != nullptr) {
+        svc_interp->forget_mtx(mod_ctx, mSemanticMidnaRiderAnchor);
+        svc_interp->forget_mtx(mod_ctx, mSemanticMidnaBackAnchor);
+        svc_interp->forget_mtx(mod_ctx, mSemanticMidnaHairJointMount);
+    }
     mSemanticMidnaRiderAnchorValid = false;
+    mSemanticMidnaBackAnchorValid = false;
+    mSemanticMidnaHairJointMountValid = false;
     forget_skin(mSemanticMidnaBody);
+    forget_skin(mSemanticMidnaDriver);
     for (auto* model : mSemanticMidnaRiderParts) forget_skin(model);
-    forget_skin(mSemanticMidnaShadowParts[kHands]);
+    for (auto* model : mSemanticMidnaShadowParts) forget_skin(model);
 }
 
 void daRemoteLink_c::alignSemanticMidnaForPresentation() {
-    if (!mSemanticMidnaRiderAnchorValid || !mSemanticMidnaPose || !mRemotePresentationVisible ||
-        mSemanticMidnaPose->form != SemanticMidnaPose::Form::Rider || mHasRemoteMatrices ||
-        mVisualState.form != FORM_WOLF || mpBodyModel == nullptr ||
-        mpBodyModel->getModelData()->getJointNum() <= kWolfRiderJoint) {
-        return;
+    if (!mSemanticMidnaPose || !mRemotePresentationVisible || mHasRemoteMatrices) return;
+    const auto& pose = *mSemanticMidnaPose;
+    const bool shadow = pose.form == SemanticMidnaPose::Form::Shadow;
+    auto* body = shadow ? mSemanticMidnaDriver : mSemanticMidnaBody;
+    const auto& parts = shadow ? mSemanticMidnaShadowParts : mSemanticMidnaRiderParts;
+    if (body == nullptr) return;
+
+    if (pose.form == SemanticMidnaPose::Form::Rider && mSemanticMidnaRiderAnchorValid &&
+        mVisualState.form == FORM_WOLF && mpBodyModel != nullptr &&
+        mpBodyModel->getModelData()->getJointNum() > kWolfRiderJoint) {
+        Mtx wolfSaddle;
+        Mtx riderSaddle;
+        const auto saddle = mpBodyModel->getAnmMtx(kWolfRiderJoint);
+        const bool wolfInterpolated = dusk::frame_interp::lookup_replacement(saddle, wolfSaddle);
+        const bool riderInterpolated = dusk::frame_interp::lookup_replacement(
+            mSemanticMidnaRiderAnchor, riderSaddle);
+        if (wolfInterpolated || riderInterpolated) {
+            if (!wolfInterpolated) mDoMtx_copy(saddle, wolfSaddle);
+            if (!riderInterpolated) mDoMtx_copy(mSemanticMidnaRiderAnchor, riderSaddle);
+            Mtx inverse;
+            if (MTXInverse(riderSaddle, inverse)) {
+                Mtx correction;
+                MTXConcat(wolfSaddle, inverse, correction);
+                Mtx armCorrection;
+                bool useBack = false;
+                if (mSemanticMidnaBackAnchorValid && pose.riderArms && pose.armsUseWolfBack) {
+                    Mtx wolfBack, sampledBack;
+                    read_presented_matrix(mpBodyModel->getAnmMtx(WL_JNT_BACKBONE2_e), wolfBack);
+                    read_presented_matrix(mSemanticMidnaBackAnchor, sampledBack);
+                    if (MTXInverse(sampledBack, inverse)) {
+                        MTXConcat(wolfBack, inverse, armCorrection);
+                        useBack = true;
+                    }
+                }
+                rebase_presented_skin(body, correction, useBack ? armCorrection : nullptr);
+                rebase_presented_skin(parts[kHands], useBack ? armCorrection : correction);
+                if (pose.drawMask) rebase_presented_skin(parts[kMask], correction);
+                if (pose.drawHair && !mSemanticMidnaHairJointMountValid) {
+                    rebase_presented_skin(parts[kHairHand], correction);
+                }
+            }
+        }
     }
 
-    Mtx wolfSaddle;
-    Mtx riderSaddle;
-    // Both are world-space matrices. Comparing their displayed values keeps
-    // Midna's interpolated joint motion while making the saddle position exact.
-    const auto saddle = mpBodyModel->getAnmMtx(kWolfRiderJoint);
-    const bool wolfInterpolated = dusk::frame_interp::lookup_replacement(saddle, wolfSaddle);
-    const bool riderInterpolated = dusk::frame_interp::lookup_replacement(
-        mSemanticMidnaRiderAnchor, riderSaddle);
-    if (!wolfInterpolated && !riderInterpolated) return;
-    if (!wolfInterpolated) mDoMtx_copy(saddle, wolfSaddle);
-    if (!riderInterpolated) mDoMtx_copy(mSemanticMidnaRiderAnchor, riderSaddle);
-    Mtx inverse;
-    if (!MTXInverse(riderSaddle, inverse)) return;
-    Mtx correction;
-    MTXConcat(wolfSaddle, inverse, correction);
-
-    rebase_presented_skin(mSemanticMidnaBody, correction);
-    rebase_presented_skin(mSemanticMidnaRiderParts[kHands], correction);
-    if (mSemanticMidnaPose->drawMask) {
-        rebase_presented_skin(mSemanticMidnaRiderParts[kMask], correction);
-    }
-    if (mSemanticMidnaPose->drawHair) {
-        rebase_presented_skin(mSemanticMidnaRiderParts[kHairHand], correction);
+    if (pose.drawHair && mSemanticMidnaHairJointMountValid && parts[kHairHand] != nullptr &&
+        body->getModelData()->getJointNum() > S_MD_JNT_HAIR_5_e) {
+        const auto tip = body->getAnmMtx(S_MD_JNT_HAIR_5_e);
+        Mtx displayedTip;
+        if (!dusk::frame_interp::lookup_replacement(tip, displayedTip)) mDoMtx_copy(tip, displayedTip);
+        Mtx mount;
+        if (!dusk::frame_interp::lookup_replacement(mSemanticMidnaHairJointMount, mount)) {
+            mDoMtx_copy(mSemanticMidnaHairJointMount, mount);
+        }
+        Mtx hand;
+        MTXConcat(displayedTip, mount, hand);
+        dusk::frame_interp::override_replacement(parts[kHairHand]->getAnmMtx(0), hand);
     }
 }
 
 void daRemoteLink_c::releaseSemanticMidna() {
+    sMorphStates.erase(this);
     stopSemanticMidnaEffects();
     forgetSemanticMidnaMatrices();
+    mSemanticMidnaEyeHighlight.remove();
     for (auto& cache : mSemanticMidnaAnimations) {
         if (cache.animation != nullptr) JKR_DELETE(cache.animation);
         if (cache.buffer != nullptr) JKR_DELETE_ARRAY(cache.buffer);
@@ -631,7 +903,7 @@ void daRemoteLink_c::updateSemanticMidnaEffects() {
         }
     }
 
-    const bool twilight = dKy_darkworld_check();
+    const bool twilight = pose.chargePalette.value_or(dKy_darkworld_check() ? 1 : 0) != 0;
     GXColor primary = twilight ? GXColor{255, 100, 120, 0} : GXColor{255, 120, 0, 0};
     GXColor environment = twilight ? GXColor{60, 30, 30, 0} : GXColor{90, 45, 45, 0};
     cXyz scale(1.0f, 1.0f, 1.0f);
@@ -640,7 +912,9 @@ void daRemoteLink_c::updateSemanticMidnaEffects() {
     for (auto lock = pose.locks.begin(); lock != end; ++lock) {
         auto bind = std::find_if(mSemanticMidnaBinds.begin(), mSemanticMidnaBinds.end(),
                                  [lock](const auto& item) { return item.target == lock->id; });
-        cXyz position = offset_position(current.pos, lock->offset);
+        const cXyz origin = pose.lockOrigin ? cXyz((*pose.lockOrigin)[0], (*pose.lockOrigin)[1],
+                                                   (*pose.lockOrigin)[2]) : current.pos;
+        cXyz position = offset_position(origin, lock->offset);
         if (bind == mSemanticMidnaBinds.end()) {
             bind = std::find_if(mSemanticMidnaBinds.begin(), mSemanticMidnaBinds.end(),
                                 [](const auto& item) { return item.target == kNoLockTarget; });
@@ -701,17 +975,30 @@ void daRemoteLink_c::drawSemanticMidna() {
         mDoMtx_stack_c::YrotM(pose.yaw);
     }
     mSemanticMidnaDriver->setBaseTRMtx(mDoMtx_stack_c::get());
-    MidnaJointCalc calc(pose, *main, upper, face);
+    auto& morph = sMorphStates[this];
+    if (!morph.started || morph.tick != pose.tick) {
+        morph.committed = morph.current;
+        morph.tick = pose.tick;
+        morph.started = true;
+    }
+    MidnaJointCalc calc(pose, *main, upper, face, morph);
     mSemanticMidnaDriver->setUserArea(reinterpret_cast<uintptr_t>(&calc));
     driverData->getJointNodePointer(0)->setMtxCalc(&calc);
     mSemanticMidnaDriver->calc();
     driverData->getJointNodePointer(0)->setMtxCalc(nullptr);
     mSemanticMidnaDriver->setUserArea(0);
 
-    if (riding && pose.riderArms) {
-        auto back = pose.armsUseWolfBack ? mpBodyModel->getAnmMtx(WL_JNT_BACKBONE2_e) :
+    mSemanticMidnaBackAnchorValid = false;
+    if (pose.riderArms) {
+        const bool useBack = riding && pose.armsUseWolfBack;
+        auto back = useBack ? mpBodyModel->getAnmMtx(WL_JNT_BACKBONE2_e) :
                                           mSemanticMidnaDriver->getBaseTRMtx();
         apply_rider_arms(*mSemanticMidnaDriver, *pose.riderArms, back);
+        if (useBack && svc_interp != nullptr && dusk::frame_interp::is_sim_frame()) {
+            mDoMtx_copy(back, mSemanticMidnaBackAnchor);
+            svc_interp->record_mtx(mod_ctx, mSemanticMidnaBackAnchor);
+            mSemanticMidnaBackAnchorValid = true;
+        }
     }
     if (!shadow) {
         body->setBaseTRMtx(mSemanticMidnaDriver->getBaseTRMtx());
@@ -721,9 +1008,9 @@ void daRemoteLink_c::drawSemanticMidna() {
             body->setAnmMtx(joint, mSemanticMidnaDriver->getAnmMtx(joint));
             body->getMtxBuffer()->setScaleFlag(joint, mSemanticMidnaDriver->getMtxBuffer()->getScaleFlag(joint));
         }
-        body->calcWeightEnvelopeMtx();
-        record_skin(body);
     }
+    body->calcWeightEnvelopeMtx();
+    record_skin(body);
 
     const auto& parts = shadow ? mSemanticMidnaShadowParts : mSemanticMidnaRiderParts;
     if (auto* hands = parts[kHands]) {
@@ -733,28 +1020,31 @@ void daRemoteLink_c::drawSemanticMidna() {
     if (pose.drawMask && parts[kMask] != nullptr) {
         parts[kMask]->setBaseTRMtx(mSemanticMidnaDriver->getAnmMtx(S_MD_JNT_HEAD_e));
         parts[kMask]->calc();
-        if (riding) record_skin(parts[kMask]);
+        record_skin(parts[kMask]);
     }
+    mSemanticMidnaHairJointMountValid = false;
     if (pose.drawHair && parts[kHairHand] != nullptr) {
         const auto hairTip = mSemanticMidnaDriver->getAnmMtx(S_MD_JNT_HAIR_5_e);
-        mDoMtx_stack_c::copy(hairTip);
-        mDoMtx_stack_c::transM(6.5f, 0.0f, 0.0f);
-        if (!pose.hairFollowsTarget) {
-            cXyz hairRoot, hairEnd;
-            mDoMtx_multVecZero(mSemanticMidnaDriver->getAnmMtx(S_MD_JNT_HAIR_1_e), &hairRoot);
-            mDoMtx_multVecZero(hairTip, &hairEnd);
-            const cXyz direction = hairEnd - hairRoot;
-            mDoMtx_stack_c::XYZrotM(0, pose.hairYaw.back(),
-                static_cast<s16>(pose.hairRoll.back() - direction.atan2sY_XZ()));
-        } else if (pose.targetOffset) {
-            cXyz tip;
-            mDoMtx_stack_c::multVecZero(&tip);
-            const cXyz direction = offset_position(current.pos, *pose.targetOffset) - tip;
-            mDoMtx_stack_c::XrotM(static_cast<s16>(direction.atan2sX_Z() - pose.yaw));
+        {
+            mDoMtx_stack_c::copy(hairTip);
+            mDoMtx_stack_c::transM(6.5f, 0.0f, 0.0f);
+            if (!pose.hairFollowsTarget) {
+                cXyz hairRoot, hairEnd;
+                mDoMtx_multVecZero(mSemanticMidnaDriver->getAnmMtx(S_MD_JNT_HAIR_1_e), &hairRoot);
+                mDoMtx_multVecZero(hairTip, &hairEnd);
+                const cXyz direction = hairEnd - hairRoot;
+                mDoMtx_stack_c::XYZrotM(0, pose.hairYaw.back(),
+                    static_cast<s16>(pose.hairRoll.back() - direction.atan2sY_XZ()));
+            } else if (pose.targetOffset) {
+                cXyz tip;
+                mDoMtx_stack_c::multVecZero(&tip);
+                const cXyz direction = offset_position(current.pos, *pose.targetOffset) - tip;
+                mDoMtx_stack_c::XrotM(static_cast<s16>(direction.atan2sX_Z() - pose.yaw));
+            }
         }
         parts[kHairHand]->setBaseTRMtx(mDoMtx_stack_c::get());
         parts[kHairHand]->calc();
-        if (riding) record_skin(parts[kHairHand]);
+        record_skin(parts[kHairHand]);
         for (u16 i = 0; i < 3; ++i) set_shape(parts[kHairHand], i, i == pose.hairShape);
     }
 
@@ -775,6 +1065,11 @@ void daRemoteLink_c::drawSemanticMidna() {
     const auto base = mSemanticMidnaDriver->getBaseTRMtx();
     cXyz lightPosition(base[0][3], base[1][3], base[2][3]);
     g_env_light.settingTevStruct(shadow ? 1 : 3, &lightPosition, &light);
+    if (pose.lightTint) {
+        light.TevColor.r = (*pose.lightTint)[0];
+        light.TevColor.g = (*pose.lightTint)[1];
+        light.TevColor.b = (*pose.lightTint)[2];
+    }
     dComIfGd_setListDark();
     if (shadow) {
         for (size_t i = 0; i < mSemanticMidnaShadowAppearance.size(); ++i) {
@@ -798,12 +1093,7 @@ void daRemoteLink_c::drawSemanticMidna() {
     auto* bodyData = body->getModelData();
     auto* pattern = static_cast<J3DAnmTexPattern*>(semanticMidnaAnimation(3, pose.facePattern.animation, 2));
     auto* texture = static_cast<J3DAnmTextureSRTKey*>(semanticMidnaAnimation(4, pose.faceTexture.animation, 4));
-    if (!shadow && pattern != nullptr) {
-        pattern->setFrame(playback_frame(*pattern, pose.facePattern.frame));
-        pattern->searchUpdateMaterialID(bodyData);
-        bodyData->entryTexNoAnimator(pattern);
-    }
-    if (!shadow && texture != nullptr) {
+    if (!shadow) {
         for (size_t eye = 0; eye < mSemanticMidnaEyes.size(); ++eye) {
             auto* material = static_cast<MidnaEyeMaterial*>(mSemanticMidnaEyes[eye]);
             if (material == nullptr) continue;
@@ -811,18 +1101,29 @@ void daRemoteLink_c::drawSemanticMidna() {
             if (pose.eyeOffset) offset = {(*pose.eyeOffset)[2 * eye], (*pose.eyeOffset)[2 * eye + 1]};
             material->setOffset(offset);
         }
+    }
+    if (!shadow && pattern != nullptr) {
+        pattern->setFrame(playback_frame(*pattern, pose.facePattern.frame));
+        pattern->searchUpdateMaterialID(bodyData);
+        bodyData->entryTexNoAnimator(pattern);
+    }
+    if (!shadow && texture != nullptr) {
         texture->setFrame(playback_frame(*texture, pose.faceTexture.frame));
         texture->searchUpdateMaterialID(bodyData);
         bodyData->entryTexMtxAnimator(texture);
     }
 
-    cXyz shadowAnchor = lightPosition;
+    const auto root = mSemanticMidnaDriver->getAnmMtx(S_MD_JNT_WORLD_ROOT_e);
+    cXyz shadowAnchor(root[0][3], root[1][3], root[2][3]);
     MTXMultVec(dComIfGd_getViewMtx(), &shadowAnchor, &shadowAnchor);
     shadowAnchor.z -= 200.0f;
     MTXMultVec(dComIfGd_getInvViewMtx(), &shadowAnchor, &shadowAnchor);
     const auto drawPart = [&](J3DModel* model, size_t packet) {
         if (model == nullptr) return;
-        g_env_light.setLightTevColorType_MAJI(model, &light);
+        auto* data = model->getModelData();
+        auto* tired = shadow ? nullptr : mSemanticMidnaTiredMaterials[packet];
+        if (tired != nullptr && pose.tired) data->entryTevRegAnimator(tired);
+        if (model != parts[kHairHand]) g_env_light.setLightTevColorType_MAJI(model, &light);
         if (!shadow && pose.hairColors && (model == body || model == parts[kHairHand])) {
             const auto& c = *pose.hairColors;
             const J3DGXColorS10 color(GXColorS10{c[0], c[1], c[2], 0});
@@ -830,7 +1131,6 @@ void daRemoteLink_c::drawSemanticMidna() {
                                          static_cast<u8>(c[5]), 0});
             const J3DGXColor second(GXColor{static_cast<u8>(c[6]), static_cast<u8>(c[7]),
                                           static_cast<u8>(c[8]), 0});
-            auto* data = model->getModelData();
             if (model == body && data->getMaterialNum() > 4) {
                 auto* material = data->getMaterialNodePointer(4);
                 material->setTevColor(1, &color);
@@ -844,11 +1144,13 @@ void daRemoteLink_c::drawSemanticMidna() {
                 }
             }
         }
+        if (model == parts[kHairHand]) g_env_light.setLightTevColorType_MAJI(model, &light);
         if (shadow && mSemanticMidnaShadowPacketReady[packet]) {
             mSemanticMidnaShadowPackets[packet].entryDL(&shadowAnchor);
         } else {
             mDoExt_modelEntryDL(model);
         }
+        if (tired != nullptr && pose.tired) data->removeTevRegAnimator(tired);
     };
     drawPart(body, 0);
     if (!shadow && pattern != nullptr) bodyData->removeTexNoAnimator(pattern);
@@ -856,6 +1158,21 @@ void daRemoteLink_c::drawSemanticMidna() {
     if (pose.drawMask) drawPart(parts[kMask], kMask + 1);
     drawPart(parts[kHands], kHands + 1);
     if (pose.drawHair) drawPart(parts[kHairHand], kHairHand + 1);
+    if (pose.castGroundShadow && !shadow) {
+        cXyz ground;
+        mDoMtx_multVecZero(body->getAnmMtx(S_MD_JNT_BACKBONE1_e), &ground);
+        if (fopAcM_gc_c::gndCheck(&ground)) {
+            mSemanticMidnaGroundShadow = dComIfGd_setShadow(mSemanticMidnaGroundShadow, 0, body,
+                &ground, 600.0f, 0.0f, ground.y - 40.0f, fopAcM_gc_c::getGroundY(),
+                *fopAcM_gc_c::getGroundCheck(), &light, 0, 1.0f, dDlst_shadowControl_c::getSimpleTex());
+            if (pose.drawMask && parts[kMask] != nullptr) {
+                dComIfGd_addRealShadow(mSemanticMidnaGroundShadow, parts[kMask]);
+            }
+            if (pose.drawHair && parts[kHairHand] != nullptr) {
+                dComIfGd_addRealShadow(mSemanticMidnaGroundShadow, parts[kHairHand]);
+            }
+        }
+    }
 
     if (pose.lockRadius > 0.0f && mSemanticMidnaLockDome != nullptr) {
         const float scale = pose.lockRadius * 0.01f;
@@ -868,7 +1185,7 @@ void daRemoteLink_c::drawSemanticMidna() {
                                                               pose.lockTextureFrame));
         }
         if (mSemanticMidnaLockColor != nullptr) {
-            mSemanticMidnaLockColor->setFrame(dKy_darkworld_check() ? 1.0f : 0.0f);
+            mSemanticMidnaLockColor->setFrame(pose.chargePalette.value_or(dKy_darkworld_check() ? 1 : 0));
         }
         dComIfGd_setListMiddle();
         drawModel(mSemanticMidnaLockDome);

@@ -8051,7 +8051,8 @@ int daRemoteLink_c::Draw() {
     const bool hasExtendedEquipment =
         (mSemanticMidnaPose &&
          (mSemanticMidnaPose->form != dusklight_online::game::SemanticMidnaPose::Form::Rider ||
-          mSemanticMidnaPose->lockRadius > 0)) ||
+          mSemanticMidnaPose->lockRadius > 0 ||
+          (mSemanticMidnaPose->drawHair && mSemanticMidnaPose->hairShape != 0))) ||
         mRemoteBoomerangVisualValid || mRemoteHookshotVisualValid ||
         mRemoteIronBallVisualValid || mRemoteCopyRodVisualValid ||
         mRemoteFishingRodVisualValid || mRemoteSpinnerVisualValid ||

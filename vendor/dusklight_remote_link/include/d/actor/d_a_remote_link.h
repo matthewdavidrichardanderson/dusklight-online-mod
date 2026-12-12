@@ -4,6 +4,7 @@
 #include "SSystem/SComponent/c_phase.h"
 #include "d/d_resorce.h"
 #include "d/d_cc_d.h"
+#include "d/d_eye_hl.h"
 #include "d/d_kankyo.h"
 #include "dusk/multiplayer/multiplayer.hpp"
 #include "dusklight_online/game/audio_lifetime.hpp"
@@ -369,11 +370,18 @@ private:
     bool mSemanticMidnaSetupAttempted = false;
     Mtx mSemanticMidnaRiderAnchor{};
     bool mSemanticMidnaRiderAnchorValid = false;
+    Mtx mSemanticMidnaBackAnchor{};
+    bool mSemanticMidnaBackAnchorValid = false;
+    Mtx mSemanticMidnaHairJointMount{};
+    bool mSemanticMidnaHairJointMountValid = false;
     std::optional<dusklight_online::game::SemanticMidnaPose> mSemanticMidnaPose;
     std::array<J3DMaterialAnm*, 2> mSemanticMidnaEyes{};
+    dEyeHL_c mSemanticMidnaEyeHighlight;
+    u32 mSemanticMidnaGroundShadow = 0;
     J3DModel* mSemanticMidnaDriver = nullptr;
     J3DModel* mSemanticMidnaBody = nullptr;
     std::array<J3DModel*, 3> mSemanticMidnaRiderParts{};
+    std::array<J3DAnmTevRegKey*, 4> mSemanticMidnaTiredMaterials{};
     std::array<J3DModel*, 3> mSemanticMidnaShadowParts{};
     std::array<mDoExt_invisibleModel, 4> mSemanticMidnaShadowPackets;
     std::array<bool, 4> mSemanticMidnaShadowPacketReady{};

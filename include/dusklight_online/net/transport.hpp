@@ -222,7 +222,7 @@ public:
     using PoseDeltaExpandCallback = bool (*)(nlohmann::json&, const std::string&, uint8_t,
                                              uint32_t, std::string&);
     using PoseDeltaPrepareCallback = bool (*)(nlohmann::json&, const std::string&, uint8_t,
-                                              uint32_t, uint32_t, bool, bool, std::string&);
+                                              uint32_t, uint32_t, bool, bool, std::string&, bool);
     Transport();
     ~Transport();
 
@@ -261,6 +261,8 @@ public:
         uint32_t destinations = 0;
         uint32_t queuedDatagrams = 0;
         uint64_t queuedBytes = 0;
+        uint32_t deltaDatagrams = 0;
+        uint64_t wordDeltaBytesSaved = 0;
     };
     [[nodiscard]] MidnaSendStats last_midna_send_stats() const;
     [[nodiscard]] const std::map<std::string, std::string>& peers() const;

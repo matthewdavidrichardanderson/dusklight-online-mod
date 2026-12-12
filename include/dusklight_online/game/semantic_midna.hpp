@@ -24,6 +24,14 @@ struct SemanticMidnaPose {
     bool armsUseWolfBack = false;
     std::optional<std::array<float, 4>> eyeOffset;
     std::optional<std::array<int16_t, 9>> hairColors;
+    // Blend factor (0-255) of the host's cross-fade into a newly started clip;
+    // absent when no blend is running.
+    std::optional<uint8_t> morph;
+    // Receiver-only: game tick this pose belongs to, so blends advance once per tick.
+    uint32_t tick = 0;
+    std::optional<uint8_t> chargePalette;
+    bool tired = false;
+    std::optional<std::array<int16_t, 3>> lightTint;
     SemanticMidnaClip body;
     SemanticMidnaClip upper;
     SemanticMidnaClip face;
@@ -31,6 +39,7 @@ struct SemanticMidnaPose {
     SemanticMidnaClip faceTexture;
     bool drawMask = false;
     bool drawHair = false;
+    bool castGroundShadow = false;
     bool absoluteHair = false;
     bool hairFollowsTarget = false;
     bool faceStartsAtChin = false;
@@ -42,6 +51,7 @@ struct SemanticMidnaPose {
     std::array<float, 15> hairScale{1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1};
     std::array<float, 3> offset{};
     std::optional<std::array<float, 3>> targetOffset;
+    std::optional<std::array<float, 3>> lockOrigin;
     int16_t yaw = 0;
     float lockRadius = 0;
     float lockTextureFrame = 0;

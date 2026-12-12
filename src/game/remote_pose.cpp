@@ -5,6 +5,7 @@
 
 #include <algorithm>
 #include <array>
+#include <bit>
 #include <cmath>
 #include <cstring>
 #include <limits>
@@ -32,6 +33,7 @@ constexpr uint8_t kResidualFull = 2;
 constexpr float kResidualTranslationScale = 16.0f;
 constexpr size_t kMatrixHistoryLimit = 300;
 constexpr uint32_t kSnapshotFullInterval = 120;
+constexpr uint8_t kMidnaSnapshotPacket = 4;
 std::map<std::string, std::map<uint32_t, std::string>> sMatrixHistory;
 std::map<std::string, std::map<uint32_t, json>> sSemanticSnapshotHistory;
 
@@ -98,8 +100,71 @@ void store_semantic_snapshot(const std::string& key, uint32_t sequence,
     while (history.size() > kMatrixHistoryLimit) history.erase(history.begin());
 }
 
+size_t midna_word_count(std::string_view field) {
+    using Pose = SemanticMidnaPose;
+    if (field == "rider_arms" || field == "gesture_arms") {
+        return Pose::RiderArms{}.size() * Pose::RiderArms::value_type{}.size();
+    }
+    return 0;
+}
+
+uint16_t read_snapshot_word(const std::vector<uint8_t>& bytes, size_t index) {
+    return bytes[index] | (static_cast<uint16_t>(bytes[index + 1]) << 8);
+}
+
+// The pose is already quantized. Encode a one-byte signed difference when
+// possible and escape to a literal word for fast turns and shape changes.
+std::optional<json> encode_midna_word_delta(const json& previous, const json& current,
+                                           size_t words) {
+    if (words == 0 || !previous.is_binary() || !current.is_binary()) return std::nullopt;
+    const auto& base = previous.get_binary();
+    const auto& value = current.get_binary();
+    if (base.size() != words * 2 || value.size() != base.size()) return std::nullopt;
+    std::vector<uint8_t> delta;
+    delta.reserve(base.size());
+    for (size_t i = 0; i < base.size(); i += 2) {
+        const uint16_t change = static_cast<uint16_t>(
+            read_snapshot_word(value, i) - read_snapshot_word(base, i));
+        const auto difference = std::bit_cast<int16_t>(change);
+        if (difference >= -127 && difference <= 127) {
+            delta.push_back(static_cast<uint8_t>(difference + 127));
+        } else {
+            delta.push_back(255);
+            delta.push_back(value[i]);
+            delta.push_back(value[i + 1]);
+        }
+    }
+    json encoded = {{"w", json::binary(std::move(delta))}};
+    if (json::to_msgpack(encoded).size() >= json::to_msgpack(current).size()) return std::nullopt;
+    return encoded;
+}
+
+bool decode_midna_word_delta(json& value, const json& encoded, size_t words) {
+    if (words == 0 || !value.is_binary() || !encoded.is_binary()) return false;
+    auto& bytes = value.get_binary();
+    const auto& delta = encoded.get_binary();
+    if (bytes.size() != words * 2 || delta.size() < words || delta.size() > words * 3) return false;
+    size_t next = 0;
+    for (size_t i = 0; i < bytes.size(); i += 2) {
+        if (next == delta.size()) return false;
+        const uint8_t change = delta[next++];
+        uint16_t word;
+        if (change == 255) {
+            if (delta.size() - next < 2) return false;
+            word = read_snapshot_word(delta, next);
+            next += 2;
+        } else {
+            word = static_cast<uint16_t>(read_snapshot_word(bytes, i) + int(change) - 127);
+        }
+        bytes[i] = static_cast<uint8_t>(word);
+        bytes[i + 1] = static_cast<uint8_t>(word >> 8);
+    }
+    return next == delta.size();
+}
+
 bool expand_semantic_snapshot_delta(json& message, const std::string& key,
-                                    uint32_t sequence, std::string& error) {
+                                    uint32_t sequence, std::string& error,
+                                    bool midnaWordDeltas = false) {
     if (!message.value("snapshot_delta_v1", false)) return true;
     const uint32_t baselineSequence = message.value("snapshot_base", 0U);
     if (baselineSequence == 0 || baselineSequence >= sequence) {
@@ -125,6 +190,16 @@ bool expand_semantic_snapshot_delta(json& message, const std::string& key,
     }
     json expandedState = *baselineState;
     for (auto it = patch->begin(); it != patch->end(); ++it) {
+        if (midnaWordDeltas && midna_word_count(it.key()) != 0 && it->is_object()) {
+            const auto value = expandedState.find(it.key());
+            const auto delta = it->find("w");
+            if (value == expandedState.end() || it->size() != 1 || delta == it->end() ||
+                !decode_midna_word_delta(*value, *delta, midna_word_count(it.key()))) {
+                error = "semantic snapshot delta has an invalid Midna joint patch";
+                return false;
+            }
+            continue;
+        }
         expandedState[it.key()] = it.value();
     }
     const auto removed = message.find("snapshot_removed");
@@ -1343,6 +1418,24 @@ bool expand_remote_pose_delta(json& message, const std::string& peerId,
                               std::string& error) {
     try {
         const std::string key = history_key(peerId, packetType);
+        if (packetType == kMidnaSnapshotPacket) {
+            if (message.value("snapshot_delta_v1", false)) {
+                if (!expand_semantic_snapshot_delta(message, key, sequence, error, true)) return false;
+                const auto& expanded = message.at("state");
+                message["midna_visual_v2"] = expanded.empty() ? json(nullptr) : expanded;
+            } else {
+                const auto& visual = message.at("midna_visual_v2");
+                if (!visual.is_null() && (!visual.is_object() || visual.empty())) {
+                    error = "semantic snapshot delta has an invalid Midna pose";
+                    return false;
+                }
+                message["state"] = visual.is_null() ? json::object() : visual;
+            }
+            store_semantic_snapshot(key, sequence, message);
+            message.erase("state");
+            error.clear();
+            return true;
+        }
         if (packetType == 7 &&
             !expand_semantic_snapshot_delta(message, key, sequence, error)) {
             return false;
@@ -1398,17 +1491,18 @@ bool expand_remote_pose_delta(json& message, const std::string& peerId,
     }
 }
 
-bool prepare_remote_pose_delta(json& message, const std::string& peerId,
+static bool prepare_pose_delta(json& message, const std::string& peerId,
                                uint8_t packetType, uint32_t sequence,
                                uint32_t baselineSequence,
                                bool allowSemanticSnapshotDelta,
                                bool collectSnapshotDiagnostics,
-                               std::string& error) {
+                               std::string& error, bool midnaWordDeltas = false) {
     try {
         const std::string key = history_key(peerId, packetType);
         const json fullMessage = message;
-        if (packetType == 7) store_semantic_snapshot(key, sequence, fullMessage);
-        const bool independentFullSnapshot = packetType == 7 &&
+        const bool semanticSnapshot = packetType == 7 || packetType == kMidnaSnapshotPacket;
+        if (semanticSnapshot) store_semantic_snapshot(key, sequence, fullMessage);
+        const bool independentFullSnapshot = semanticSnapshot &&
             allowSemanticSnapshotDelta &&
             (baselineSequence == 0 || sequence == 0 || baselineSequence >= sequence ||
              sequence - baselineSequence >= kMatrixHistoryLimit ||
@@ -1449,7 +1543,7 @@ bool prepare_remote_pose_delta(json& message, const std::string& peerId,
             }
         }
 
-        if (packetType != 7) {
+        if (!semanticSnapshot) {
             error.clear();
             return true;
         }
@@ -1507,7 +1601,11 @@ bool prepare_remote_pose_delta(json& message, const std::string& peerId,
             const auto old = baselineState->find(it.key());
             if (old == baselineState->end() || *old != it.value()) {
                 const auto prepared = preparedState->find(it.key());
-                patch[it.key()] = prepared == preparedState->end() ? it.value() : *prepared;
+                auto residual = midnaWordDeltas && old != baselineState->end()
+                    ? encode_midna_word_delta(*old, it.value(), midna_word_count(it.key()))
+                    : std::nullopt;
+                patch[it.key()] = residual ? std::move(*residual)
+                    : (prepared == preparedState->end() ? it.value() : *prepared);
                 if (collectSnapshotDiagnostics) changedKeys.push_back(it.key());
             } else if (collectSnapshotDiagnostics) {
                 unchangedKeys.push_back(it.key());
@@ -1540,6 +1638,33 @@ bool prepare_remote_pose_delta(json& message, const std::string& peerId,
         error = std::string("invalid matrix baseline: ") + ex.what();
         return false;
     }
+}
+
+bool prepare_remote_pose_delta(json& message, const std::string& peerId,
+                               uint8_t packetType, uint32_t sequence,
+                               uint32_t baselineSequence, bool allowSemanticSnapshotDelta,
+                               bool collectSnapshotDiagnostics, std::string& error,
+                               bool midnaWordDeltas) {
+    if (packetType != kMidnaSnapshotPacket) {
+        return prepare_pose_delta(message, peerId, packetType, sequence, baselineSequence,
+                                  allowSemanticSnapshotDelta, collectSnapshotDiagnostics, error);
+    }
+    const auto visual = message.find("midna_visual_v2");
+    if (visual == message.end() || (!visual->is_null() && (!visual->is_object() || visual->empty()))) {
+        error = "invalid Midna sample";
+        return false;
+    }
+    json prepared = message;
+    prepared.erase("midna_visual_v2");
+    prepared["state"] = visual->is_null() ? json::object() : *visual;
+    if (!prepare_pose_delta(prepared, peerId, packetType, sequence, baselineSequence,
+                            allowSemanticSnapshotDelta, collectSnapshotDiagnostics, error,
+                            midnaWordDeltas)) return false;
+    // Preserve the existing full packet for peers that never acknowledge Midna.
+    if (!prepared.value("snapshot_delta_v1", false)) return true;
+    if (!collectSnapshotDiagnostics) prepared.erase("_snapshot_debug_reason");
+    if (json::to_msgpack(prepared).size() < json::to_msgpack(message).size()) message = std::move(prepared);
+    return true;
 }
 
 void clear_remote_pose_history(const std::string& peerId) {

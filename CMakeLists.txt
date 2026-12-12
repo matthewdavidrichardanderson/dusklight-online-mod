@@ -158,10 +158,10 @@ endfunction()
 
 dusklight_remote_link_require_sha256(
     "src/d/actor/d_a_remote_link.cpp"
-    "a07418ad8a5922cd95be1c565182c4ea7d4a7962ee07b321d813a0f07b0d1409")
+    "0cacc5aedde92e9b355137a0cc098399880cf9c31cca69071e9eff1d5e0b3bbb")
 dusklight_remote_link_require_sha256(
     "include/d/actor/d_a_remote_link.h"
-    "579152484d05416a142627a9bbc768f272ed47d3995e98ec90d35a5fefba4cf2")
+    "829700617f27d62f7bee2c657caad75ef99ef193783e888ec4c0f956638dd1c1")
 dusklight_remote_link_require_sha256(
     "src/dusk/multiplayer/remote_link_dummy.cpp"
     "60538b8414a3410659a67765dcb25140e7922cff1bc712059cc28b391cace89e")
@@ -574,6 +574,7 @@ if (DUSKLIGHT_ONLINE_BUILD_TESTS AND NOT CMAKE_CROSSCOMPILING)
 
     add_executable(dusklight_online_transport_test
         tests/transport_test.cpp
+        src/game/remote_pose.cpp
         ${ONLINE_CORE_SOURCES}
     )
     target_compile_features(dusklight_online_transport_test PRIVATE cxx_std_20)

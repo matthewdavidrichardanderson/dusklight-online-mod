@@ -289,6 +289,66 @@ int main() {
         return 1;
     }
     const auto charging = *riderPose.semanticMidna;
+    {
+        namespace game = dusklight_online::game;
+        auto first = json{{"type", "semantic_midna"}, {"sequence", 101}, {"stage", "F_SP103"},
+                          {"midna_visual_v2", game::encode_semantic_midna(charging)}};
+        std::vector<uint8_t> joints(SemanticMidnaPose::RiderArms{}.size() *
+                                    SemanticMidnaPose::RiderArms::value_type{}.size() * 2);
+        joints[0] = 255;
+        joints[1] = 127;
+        first["midna_visual_v2"]["gesture_arms"] = json::binary(joints);
+        const auto original = first;
+        if (!game::prepare_remote_pose_delta(first, "midna-sender", 4, 101, 0, true, false, error) ||
+            first != original ||
+            !game::expand_remote_pose_delta(first, "midna-receiver", 4, 101, error) || first != original) {
+            std::cerr << "Full Midna baseline changed the legacy packet format: " << error << '\n';
+            return 1;
+        }
+        auto next = original;
+        next["sequence"] = 102;
+        next["midna_visual_v2"]["body"][1] = 13.5f;
+        next["midna_visual_v2"].erase("locks");
+        joints[0] = 0;
+        joints[1] = 128; // Signed angle wrap by one step.
+        joints[2] = 128; // Literal escape for a difference outside the one-byte range.
+        next["midna_visual_v2"]["gesture_arms"] = json::binary(joints);
+        const auto expected = next;
+        if (!game::prepare_remote_pose_delta(next, "midna-sender", 4, 102, 101, true, false, error) ||
+            !next.value("snapshot_delta_v1", false) || next.contains("midna_visual_v2") ||
+            next["state"].contains("rider_arms")) {
+            std::cerr << "Midna failed to use the acknowledged snapshot delta: " << error << '\n';
+            return 1;
+        }
+        auto missingBase = next;
+        if (game::expand_remote_pose_delta(missingBase, "midna-no-baseline", 4, 102, error) ||
+            !game::expand_remote_pose_delta(next, "midna-receiver", 4, 102, error) || next != expected) {
+            std::cerr << "Midna delta failed expansion, removals or baseline recovery: " << error << '\n';
+            return 1;
+        }
+        auto compact = expected;
+        if (!game::prepare_remote_pose_delta(compact, "midna-sender", 4, 102, 101, true, false, error, true) ||
+            !compact.at("state").at("gesture_arms").contains("w")) {
+            std::cerr << "Midna did not write the packed joint patch: " << error << '\n';
+            return 1;
+        }
+        auto truncated = compact;
+        truncated["state"]["gesture_arms"]["w"].get_binary().pop_back();
+        if (game::expand_remote_pose_delta(truncated, "midna-receiver", 4, 102, error) ||
+            !game::expand_remote_pose_delta(compact, "midna-receiver", 4, 102, error) || compact != expected) {
+            std::cerr << "Midna joint delta accepted truncation or changed the pose: " << error << '\n';
+            return 1;
+        }
+        auto hidden = original;
+        hidden["sequence"] = 103;
+        hidden["midna_visual_v2"] = nullptr;
+        const auto expectedHidden = hidden;
+        if (!game::prepare_remote_pose_delta(hidden, "midna-sender", 4, 103, 102, true, false, error) ||
+            !game::expand_remote_pose_delta(hidden, "midna-receiver", 4, 103, error) || hidden != expectedHidden) {
+            std::cerr << "Midna camera hide failed to clear the pose: " << error << '\n';
+            return 1;
+        }
+    }
     auto nextCharge = charging;
     nextCharge.hairRoll[4] = 4000;
     nextCharge.hairScale[13] = 2.0f;

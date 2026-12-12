@@ -28,7 +28,7 @@ bool prepare_remote_pose_delta(nlohmann::json& message, const std::string& peerI
                                uint32_t baselineSequence,
                                bool allowSemanticSnapshotDelta,
                                bool collectSnapshotDiagnostics,
-                               std::string& error);
+                               std::string& error, bool midnaWordDeltas = false);
 void clear_remote_pose_history(const std::string& peerId = {});
 
 }  // namespace dusklight_online::game

@@ -3883,6 +3883,7 @@ void GameAdapter::update(bool syncFlagsEnabled, bool syncWorldEnabled, bool remo
                         pose.semanticMidna = advance_semantic_midna(
                             *midna.pose, std::min(pose.sequence - tick, 3U),
                             sameScope ? &*following->pose : nullptr, sameScope ? after->first - tick : 0);
+                        pose.semanticMidna->tick = pose.sequence;
                     }
                 }
             }
@@ -3969,14 +3970,13 @@ void GameAdapter::update(bool syncFlagsEnabled, bool syncWorldEnabled, bool remo
         LocalPoseDiagnostics poseDiagnostics;
         const uint32_t nextSequence = localPoseSequence_ + 1;
         const bool captureMidna = transport_.has_midna_receivers();
-        const bool sendMidna = captureMidna && nextSequence % 2 == 0;
         if (build_local_pose(nextSequence, stage_ready() && !manualTransitionActive_,
                              matrixStreamingEnabled, captureMidna, poseMessage,
                              &poseDiagnostics)) {
                 auto& state = poseMessage.at("state");
                 nlohmann::json midnaMessage;
                 if (const auto midna = state.find("midna_visual_v2"); midna != state.end()) {
-                    if (sendMidna) {
+                    if (captureMidna) {
                         midnaMessage = {{"type", "semantic_midna"}, {"sequence", nextSequence},
                                         {"stage", state.at("stage")}, {"room", state.at("room")},
                                         {"layer", state.at("layer")}, {"is_wolf", state.at("is_wolf")},
@@ -3994,6 +3994,10 @@ void GameAdapter::update(bool syncFlagsEnabled, bool syncWorldEnabled, bool remo
                             const auto locks = visual.is_object() && visual.contains("locks") ?
                                 visual.at("locks").size() : 0;
                             std::ostringstream line;
+                            const auto body = visual.is_object() ? visual.find("body") : visual.end();
+                            const auto clip = body != visual.end() && body->is_array() && !body->empty() ?
+                                (*body)[0].get<unsigned>() : 0U;
+                            const auto morph = visual.is_object() ? visual.find("morph") : visual.end();
                             line << "MIDNA_WIRE_TX seq=" << nextSequence
                                  << " sample_bytes=" << stats.sampleBytes
                                  << " destinations=" << stats.destinations
@@ -4001,7 +4005,11 @@ void GameAdapter::update(bool syncFlagsEnabled, bool syncWorldEnabled, bool remo
                                  << " queued_bytes=" << stats.queuedBytes
                                  << " hair_shape=" << (visual.is_object() ? visual.value("hair_shape", 0) : 0)
                                  << " lock_targets=" << locks
-                                 << " hidden=" << visual.is_null();
+                                 << " hidden=" << visual.is_null()
+                                 << " body_clip=" << clip
+                                 << " morph=" << (visual.is_object() && morph != visual.end() ? morph->get<int>() : -1)
+                                 << " delta_datagrams=" << stats.deltaDatagrams
+                                 << " word_delta_saved_bytes=" << stats.wordDeltaBytesSaved;
                             dusklight_online::log_info(line.str());
                         }
                     }

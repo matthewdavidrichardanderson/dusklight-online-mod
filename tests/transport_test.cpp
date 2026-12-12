@@ -1,5 +1,6 @@
 #include "dusklight_online/net/transport.hpp"
 #include "dusklight_online/game/pose_playback.hpp"
+#include "dusklight_online/game/remote_pose.hpp"
 #include "cave_map_packet.hpp"
 #include "game/semantic_midna_codec.hpp"
 
@@ -430,6 +431,9 @@ int main(int argc, char** argv) {
     {
         using namespace dusklight_online;
         constexpr auto midnaType = net::udp::PacketType::MidnaMsgpack;
+        for (auto* client : {&host, &alice, &bob}) {
+            client->set_pose_delta_codec(&game::expand_remote_pose_delta, &game::prepare_remote_pose_delta);
+        }
         game::SemanticMidnaPose rider;
         rider.body = {0x1DC, 12.5f, 1.0f};
         rider.upper = {0x1D7, 8.0f, 1.0f};
@@ -454,6 +458,16 @@ int main(int argc, char** argv) {
                  std::to_string(wire.empty() ? 0 : wire.front().bytes.size()) + " bytes");
         }
         std::cout << "Representative Midna rider datagram: " << wire.front().bytes.size() << " bytes\n";
+        // Simulate the packed upper-body values of two consecutive frames.
+        // The basis has varying low bits and every component moves slightly.
+        std::vector<uint8_t> landmarks(game::SemanticMidnaPose::RiderArms{}.size() *
+                                       game::SemanticMidnaPose::RiderArms::value_type{}.size() * 2);
+        uint32_t values = 37;
+        for (auto& value : landmarks) {
+            values = values * 1664525U + 1013904223U;
+            value = static_cast<uint8_t>(values >> 24);
+        }
+        midna["midna_visual_v2"]["gesture_arms"] = nlohmann::json::binary(landmarks);
         if (alice.has_midna_receivers() || alice.send_visual(midna, midnaType)) {
             fail("Midna sent without a subscriber");
         }
@@ -466,9 +480,26 @@ int main(int argc, char** argv) {
         if (!drain_udp_for_sequence(bob, 2000) || drain_udp_for_sequence(host, 2000)) {
             fail("Midna was not forwarded solely to the opted-in guest");
         }
+        midna["sequence"] = 2001;
+        midna["midna_visual_v2"]["body"][1] = 13.5f;
+        for (size_t i = 0; i < landmarks.size(); i += 2) landmarks[i] ^= 1;
+        midna["midna_visual_v2"]["gesture_arms"] = nlohmann::json::binary(landmarks);
+        if (!alice.send_visual(midna, midnaType)) fail("consecutive Midna sample could not be sent");
+        const auto compact = alice.last_midna_send_stats();
+        if (compact.deltaDatagrams != 1 || compact.wordDeltaBytesSaved == 0) {
+            fail("consecutive Midna sample did not use the acknowledged joint delta");
+        }
+        std::cout << "Midna joint delta on wire: " << compact.sampleBytes << " bytes, down from "
+                  << compact.sampleBytes + compact.wordDeltaBytesSaved << " bytes\n";
+        pump(host, alice, bob, 40);
+        nlohmann::json received;
+        if (!drain_udp_for_sequence(bob, 2001, &received) || received != midna ||
+            drain_udp_for_sequence(host, 2001)) {
+            fail("Midna delta did not reach only the opted-in guest as a complete sample");
+        }
         if (!bob.publish_visual_preferences(true, false)) fail("Midna opt-out publish");
         pump(host, alice, bob, 40);
-        midna["sequence"] = 2001;
+        midna["sequence"] = 2002;
         if (alice.has_midna_receivers() || alice.send_visual(midna, midnaType)) {
             fail("guest continued sending Midna after last receiver opted out");
         }
@@ -476,10 +507,11 @@ int main(int argc, char** argv) {
         pump(host, alice, bob, 40);
         if (!alice.send_visual(midna, midnaType)) fail("direct guest could not send Midna to host");
         pump(host, alice, bob, 40);
-        if (!drain_udp_for_sequence(host, 2001) || drain_udp_for_sequence(bob, 2001)) {
+        if (!drain_udp_for_sequence(host, 2002) || drain_udp_for_sequence(bob, 2002)) {
             fail("Midna was not delivered solely to the opted-in host");
         }
         if (!host.publish_visual_preferences(true, false)) fail("host Midna opt-out publish");
+        for (auto* client : {&host, &alice, &bob}) client->set_pose_delta_codec(nullptr, nullptr);
     }
 
     // The packet is encrypted by Alice's connection, but its visual header

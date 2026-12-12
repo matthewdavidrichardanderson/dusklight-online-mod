@@ -1014,7 +1014,7 @@ void OnlineApp::update() {
         // setting that another peer can enable or disable.
         const bool matrixStreamingEnabled = game::matrix_streaming_enabled();
         game_->update(syncFlagsEnabled, syncWorldEnabled, remoteModelEnabled,
-                      bool_value(config_.nameLabels, true), bool_value(config_.displayMidna, false),
+                      bool_value(config_.nameLabels, true), bool_value(config_.displayMidna, true),
                       matrixStreamingEnabled,
                       remoteCollisionEnabled, pvpEnabled,
                       bool_value(config_.playerList, false));
@@ -1186,7 +1186,7 @@ ModResult OnlineApp::register_config(ModError* error) {
         BoolVar{"sync-flags", true, &config_.syncFlags},
         BoolVar{"sync-prompts", false, &config_.syncPrompts},
         BoolVar{"save-recovery", true, &config_.saveRecovery},
-        BoolVar{"display-midna", false, &config_.displayMidna},
+        BoolVar{"display-midna", true, &config_.displayMidna},
         BoolVar{"remote-collision", true, &config_.remoteCollision},
         BoolVar{"pvp", true, &config_.pvp},
         BoolVar{"player-list-overlay", false, &config_.playerList},
@@ -1587,7 +1587,7 @@ void OnlineApp::host_direct() {
     config.port = static_cast<uint16_t>(port);
     config.settings = configured_settings();
     config.wantPuppet = config.settings.dummyModel;
-    config.wantMidna = bool_value(config_.displayMidna, false);
+    config.wantMidna = bool_value(config_.displayMidna, true);
     config.sessionId = dusk::multiplayer::make_session_token(9);
     config.sessionKey = dusk::multiplayer::make_session_token(16);
     dusk::multiplayer::InviteCodePayload invite;
@@ -1635,7 +1635,7 @@ void OnlineApp::join_direct() {
     config.sessionKey = invite->sessionKey;
     config.settings = configured_settings();
     config.wantPuppet = bool_value(config_.dummyModel, true);
-    config.wantMidna = bool_value(config_.displayMidna, false);
+    config.wantMidna = bool_value(config_.displayMidna, true);
     if (!transport_.start_direct_join(config, &error)) {
         statusMessage_ = "Direct join failed: " + error;
         game::push_online_notification(
@@ -1659,7 +1659,7 @@ void OnlineApp::connect_cloud_lobby() {
     cloud.createRoom = hosting;
     cloud.settings = configured_settings();
     cloud.wantPuppet = cloud.settings.dummyModel;
-    cloud.wantMidna = bool_value(config_.displayMidna, false);
+    cloud.wantMidna = bool_value(config_.displayMidna, true);
     const char* failure = hosting ? "Could not host the lobby" : "Could not join the lobby";
     std::string error;
     if (!transport_.start_cloud_room(cloud, net::make_sdk_room_channel(), &error)) {
@@ -1682,7 +1682,7 @@ void OnlineApp::host_relay() {
     config.createRoom = true;
     config.settings = configured_settings();
     config.wantPuppet = config.settings.dummyModel;
-    config.wantMidna = bool_value(config_.displayMidna, false);
+    config.wantMidna = bool_value(config_.displayMidna, true);
     const std::string code = string_value(config_.relayCode);
     std::string error;
     const auto endpoint = dusk::multiplayer::decode_invite_code(code, &error);
@@ -1740,7 +1740,7 @@ void OnlineApp::join_relay() {
     config.createRoom = false;
     config.settings = configured_settings();
     config.wantPuppet = bool_value(config_.dummyModel, true);
-    config.wantMidna = bool_value(config_.displayMidna, false);
+    config.wantMidna = bool_value(config_.displayMidna, true);
     if (!transport_.start_relay(config, &error)) {
         statusMessage_ = "NAT/Relay join failed: " + error;
         game::push_online_notification(
@@ -1785,7 +1785,7 @@ void OnlineApp::publish_live_options() {
     // or owner migration, and the puppet preference must follow the active
     // room model rather than a joiner's stale local preference.
     const bool wantsPuppet = status.settings.dummyModel;
-    const bool wantsMidna = wantsPuppet && bool_value(config_.displayMidna, false);
+    const bool wantsMidna = wantsPuppet && bool_value(config_.displayMidna, true);
 
     if (!livePublishInitialized_) {
         lastWantPuppet_ = !wantsPuppet; // force one preference publication
@@ -2058,7 +2058,7 @@ ModResult OnlineApp::build_settings_tab(ModContext*, UiWindowHandle, UiElementHa
     add_bound_control(
         left, UI_CONTROL_TOGGLE, "Remote Midna", app.config_.displayMidna,
         0, 0, 1, 0, nullptr, nullptr, nullptr, nullptr,
-        "<p>Show remote Midna, including her Wolf Link rider and shadow forms.</p>");
+        "<p>Show other players' Midna when she rides Wolf Link or appears in her shadow form. When off, her data is not sent to you, which saves bandwidth.</p>");
     add_bound_control(
         left, UI_CONTROL_TOGGLE, "Player list overlay", app.config_.playerList,
         0, 0, 1, 0, nullptr, nullptr, nullptr, nullptr,

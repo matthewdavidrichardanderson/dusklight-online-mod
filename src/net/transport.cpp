@@ -323,6 +323,7 @@ struct Transport::Impl {
     std::map<std::string, uint32_t> poseAckSequences;
     std::map<std::string, PoseAckHistory> poseAckHistories;
     std::map<std::string, uint32_t> poseAckResetFloors;
+    std::set<std::string> midnaWordDeltaPeers;
     std::mutex udpTxMutex;
     std::condition_variable udpTxCv;
     std::deque<PacedDatagram> udpTxQueue;
@@ -639,6 +640,7 @@ struct Transport::Impl {
         poseAckSequences.clear();
         poseAckHistories.clear();
         poseAckResetFloors.clear();
+        midnaWordDeltaPeers.clear();
         status.clientId.clear();
         status.ownerClientId.clear();
         status.udpToken.clear();
@@ -1183,6 +1185,9 @@ struct Transport::Impl {
         std::erase_if(poseAckHistories, [&](const auto& entry) {
             return entry.first.starts_with(receiver) || entry.first.find(sender) != std::string::npos;
         });
+        std::erase_if(midnaWordDeltaPeers, [&](const auto& key) {
+            return key.starts_with(receiver) || key.find(sender) != std::string::npos;
+        });
     }
 
     static std::string pose_ack_key(std::string_view receiverId,
@@ -1262,7 +1267,7 @@ struct Transport::Impl {
                 if (poseDeltaPrepare == nullptr ||
                     poseDeltaPrepare(fullSnapshotMessage, std::string(senderId),
                                   static_cast<uint8_t>(type), sequence, baseline,
-                                  false, false, diagnosticError)) {
+                                  false, false, diagnosticError, false)) {
                     fullSnapshotMessage.erase("_snapshot_debug_reason");
                     fullSnapshotPreparedBytes = json::to_msgpack(fullSnapshotMessage).size();
                     const auto fullSnapshotDatagrams = udp::encode_message(
@@ -1276,7 +1281,7 @@ struct Transport::Impl {
                 !poseDeltaPrepare(wireMessage, std::string(senderId),
                                static_cast<uint8_t>(type), sequence,
                                baseline, allowSnapshotDelta, visualWireDiagnostics,
-                               error)) {
+                               error, false)) {
                 emit(EventKind::Error, id, error);
                 continue;
             }
@@ -1334,22 +1339,72 @@ struct Transport::Impl {
         return sentAny || directPeers.empty();
     }
 
+    std::vector<udp::Datagram> prepare_full_midna_packet(json& snapshot, std::string_view senderId) {
+        return udp::encode_message(snapshot, senderId, udp::PacketType::MidnaMsgpack);
+    }
+
+    struct MidnaDeltaPacket {
+        udp::Datagram datagram;
+        size_t wordDeltaBytesSaved = 0;
+    };
+
+    std::optional<MidnaDeltaPacket> prepare_midna_delta_packet(
+        const json& snapshot, std::string_view senderId, uint32_t baseline, size_t fullBytes,
+        bool allowWordDeltas) {
+        if (poseDeltaPrepare == nullptr) return std::nullopt;
+        constexpr auto type = udp::PacketType::MidnaMsgpack;
+        const auto encode = [&](bool wordDeltas) -> std::optional<udp::Datagram> {
+            json wire = snapshot;
+            std::string error;
+            if (!poseDeltaPrepare(wire, std::string(senderId), static_cast<uint8_t>(type),
+                                  snapshot.value("sequence", 0U), baseline, supportsSnapshotDeltas,
+                                  false, error, wordDeltas) || !wire.value("snapshot_delta_v1", false)) {
+                return std::nullopt;
+            }
+            wire.erase("_snapshot_debug_reason");
+            auto datagrams = udp::encode_message(wire, senderId, type);
+            if (datagrams.empty() || datagrams.front().bytes.size() >= fullBytes) return std::nullopt;
+            return std::move(datagrams.front());
+        };
+        auto regular = encode(false);
+        const size_t regularBytes = regular ? regular->bytes.size() : fullBytes;
+        if (allowWordDeltas && baseline != 0 && snapshot.at("midna_visual_v2").is_object()) {
+            auto compact = encode(true);
+            if (compact && compact->bytes.size() < regularBytes) {
+                const size_t saved = regularBytes - compact->bytes.size();
+                return MidnaDeltaPacket{std::move(*compact), saved};
+            }
+        }
+        if (regular) return MidnaDeltaPacket{std::move(*regular), 0};
+        return std::nullopt;
+    }
+
     bool send_midna_to_direct_peers(const json& message, std::string_view senderId,
-                                     Transport::MidnaSendStats* stats = nullptr) {
-        const auto datagrams = udp::encode_message(message, senderId, udp::PacketType::MidnaMsgpack);
-        if (datagrams.empty()) return false;
-        const auto& datagram = datagrams.front(); // Midna samples are always one datagram.
-        if (stats != nullptr) stats->sampleBytes = datagram.bytes.size();
+                                    Transport::MidnaSendStats* stats = nullptr) {
+        constexpr auto type = udp::PacketType::MidnaMsgpack;
+        json snapshot = message;
+        const auto full = prepare_full_midna_packet(snapshot, senderId);
+        if (full.empty()) return false;
         bool sent = false;
         for (const auto& [id, peer] : directPeers) {
             if (id == senderId || !peer.welcomed || peer.kickPending || !peer.udpAddressKnown ||
                 !peer.wantPuppet || !peer.wantMidna || !stages_match(message, id, senderId)) continue;
+            const auto baseline = pose_ack_sequence(id, senderId, type);
+            const bool allowWordDeltas = midnaWordDeltaPeers.contains(pose_ack_key(id, senderId, type));
+            const auto delta = prepare_midna_delta_packet(snapshot, senderId, baseline,
+                                                          full.front().bytes.size(), allowWordDeltas);
+            const auto& datagram = delta ? delta->datagram : full.front();
             if (stats != nullptr) ++stats->destinations;
-            if (!send_udp_datagram(peer.udpAddress, datagram)) continue;
+            if (!enqueue_udp_tx_datagrams(peer.udpAddress, {datagram}, senderId, id, type)) continue;
             sent = true;
             if (stats != nullptr) {
+                stats->sampleBytes = std::max(stats->sampleBytes, datagram.bytes.size());
                 ++stats->queuedDatagrams;
                 stats->queuedBytes += datagram.bytes.size();
+                if (delta) {
+                    ++stats->deltaDatagrams;
+                    stats->wordDeltaBytesSaved += delta->wordDeltaBytesSaved;
+                }
             }
         }
         return sent;
@@ -1401,19 +1456,45 @@ struct Transport::Impl {
         if (decoded.kind == udp::DecodeKind::Message) {
             json routed = std::move(decoded.message);
             if (decoded.type == udp::PacketType::MidnaMsgpack) {
-                udpDecoder.commit_message(decoded.messageToken);
                 if (!routed.is_object() || !routed.contains("type") || routed["type"] != "semantic_midna" ||
                     !routed.contains("stage") || !routed["stage"].is_string() ||
-                    routed["stage"].get_ref<const std::string&>().empty()) return;
-                if (status.mode == Mode::DirectHost) send_midna_to_direct_peers(routed, decoded.senderId);
+                    routed["stage"].get_ref<const std::string&>().empty()) {
+                    udpDecoder.discard_message(decoded.messageToken);
+                    return;
+                }
+                const auto acknowledge = [&](uint8_t flags) {
+                    const auto ack = udp::encode_ack(local_udp_sender_id(), decoded.senderId,
+                                                     decoded.type, decoded.sequence, flags);
+                    send_udp_datagram(from, ack);
+                };
+                if (poseDeltaExpand != nullptr) {
+                    std::string error;
+                    if (!poseDeltaExpand(routed, decoded.senderId, static_cast<uint8_t>(decoded.type),
+                                         decoded.sequence, error)) {
+                        udpDecoder.discard_message(decoded.messageToken);
+                        acknowledge(udp::AckBaselineReset);
+                        return;
+                    }
+                } else if (!routed.contains("midna_visual_v2")) {
+                    udpDecoder.discard_message(decoded.messageToken);
+                    return;
+                }
                 if (wantPuppet && wantMidna) {
                     Event event;
                     event.kind = EventKind::UdpMessage;
                     event.peerId = decoded.senderId;
-                    event.message = std::move(routed);
+                    event.message = routed;
                     event.udpType = decoded.type;
                     event.udpSequence = decoded.sequence;
-                    push_event(std::move(event));
+                    if (!push_event(std::move(event))) {
+                        udpDecoder.discard_message(decoded.messageToken);
+                        return;
+                    }
+                }
+                if (status.mode == Mode::DirectHost) send_midna_to_direct_peers(routed, decoded.senderId);
+                udpDecoder.commit_message(decoded.messageToken);
+                if (poseDeltaExpand != nullptr && supportsSnapshotDeltas) {
+                    acknowledge(decoded.stressFlags | udp::AckMidnaWordDeltas);
                 }
                 return;
             }
@@ -1514,6 +1595,13 @@ struct Transport::Impl {
             }
             if (decoded.ack.sequence <= ackedSequence) return;
             ackedSequence = decoded.ack.sequence;
+            if (ackedType == udp::PacketType::MidnaMsgpack) {
+                if ((decoded.ack.stressFlags & udp::AckMidnaWordDeltas) != 0) {
+                    midnaWordDeltaPeers.insert(key);
+                } else {
+                    midnaWordDeltaPeers.erase(key);
+                }
+            }
             remember_pose_ack(poseAckHistories[key], decoded.ack.sequence);
             Event event;
             event.kind = EventKind::UdpAck;
@@ -3014,29 +3102,56 @@ bool Transport::send_visual(const nlohmann::json& message, udp::PacketType type)
             return impl_->send_midna_to_direct_peers(message, sender, &stats);
         }
         std::vector<std::string> recipients;
-        if (impl_->meshEnabled) {
+        uint32_t baseline = 0;
+        bool allowWordDeltas = false;
+        if (impl_->status.mode == Mode::DirectJoin) {
+            baseline = impl_->pose_ack_sequence("direct", sender, type);
+            allowWordDeltas = impl_->midnaWordDeltaPeers.contains(Impl::pose_ack_key("direct", sender, type));
+        } else {
+            std::vector<const PoseAckHistory*> histories;
+            allowWordDeltas = true;
             for (const auto& id : impl_->peerMidnaReceivers) {
-                if (impl_->stages_match(message, id, sender)) recipients.push_back(id);
+                if (!impl_->stages_match(message, id, sender)) continue;
+                recipients.push_back(id);
+                const auto key = Impl::pose_ack_key(id, sender, type);
+                const auto found = impl_->poseAckHistories.find(key);
+                if (found != impl_->poseAckHistories.end()) histories.push_back(&found->second);
+                allowWordDeltas = allowWordDeltas && impl_->midnaWordDeltaPeers.contains(key);
             }
-            if (recipients.empty()) return false;
+            if (!recipients.empty() && histories.size() == recipients.size()) {
+                baseline = common_pose_ack(histories);
+            }
+            if (impl_->meshEnabled && recipients.empty()) return false;
         }
-        const auto datagrams = udp::encode_message(message, sender, type);
-        if (datagrams.empty()) return false;
-        const auto& datagram = datagrams.front();
+        json snapshot = message;
+        const auto full = impl_->prepare_full_midna_packet(snapshot, sender);
+        if (full.empty()) return false;
+        const auto delta = impl_->prepare_midna_delta_packet(snapshot, sender, baseline,
+                                                            full.front().bytes.size(), allowWordDeltas);
+        const auto& datagram = delta ? delta->datagram : full.front();
         stats.sampleBytes = datagram.bytes.size();
         if (!impl_->meshEnabled) {
             if (!impl_->udpRemoteAddressKnown) return false;
             stats.destinations = 1;
-            if (!impl_->enqueue_udp_tx_datagrams(impl_->udpRemoteAddress, datagrams, sender, "", type)) {
+            if (!impl_->enqueue_udp_tx_datagrams(impl_->udpRemoteAddress, {datagram}, sender, "", type)) {
                 return false;
             }
             stats.queuedDatagrams = 1;
             stats.queuedBytes = stats.sampleBytes;
+            if (delta) {
+                stats.deltaDatagrams = 1;
+                stats.wordDeltaBytesSaved = delta->wordDeltaBytesSaved;
+            }
             return true;
         }
         stats.destinations = static_cast<uint32_t>(recipients.size());
-        return impl_->connections.mesh_send_many(recipients, datagram.bytes,
+        const bool sent = impl_->connections.mesh_send_many(recipients, datagram.bytes,
             &stats.queuedDatagrams, &stats.queuedBytes);
+        if (delta) {
+            stats.deltaDatagrams = stats.queuedDatagrams;
+            stats.wordDeltaBytesSaved = delta->wordDeltaBytesSaved * stats.queuedDatagrams;
+        }
+        return sent;
     }
     impl_->lastVisualSend = {};
     impl_->lastVisualSend.type = type;
@@ -3065,7 +3180,7 @@ bool Transport::send_visual(const nlohmann::json& message, udp::PacketType type)
         if (impl_->poseDeltaPrepare == nullptr ||
             impl_->poseDeltaPrepare(fullSnapshotMessage, senderId,
                                  static_cast<uint8_t>(type), sequence, baseline,
-                                 false, false, diagnosticError)) {
+                                 false, false, diagnosticError, false)) {
             fullSnapshotMessage.erase("_snapshot_debug_reason");
             fullSnapshotPreparedBytes =
                 nlohmann::json::to_msgpack(fullSnapshotMessage).size();
@@ -3079,7 +3194,7 @@ bool Transport::send_visual(const nlohmann::json& message, udp::PacketType type)
     if (impl_->poseDeltaPrepare != nullptr &&
         !impl_->poseDeltaPrepare(wireMessage, senderId, static_cast<uint8_t>(type), sequence,
                               baseline, allowSnapshotDelta, impl_->visualWireDiagnostics,
-                              error)) {
+                              error, false)) {
         impl_->emit(EventKind::Error, {}, error);
         return false;
     }

@@ -33,6 +33,7 @@ enum AckStressFlags : uint8_t {
     AckSequenceGap = 1 << 1,
     AckReassemblyEvicted = 1 << 2,
     AckBaselineReset = 1 << 3,
+    AckMidnaWordDeltas = 1 << 4,
 };
 
 enum RemoteObjectFlags : uint8_t {

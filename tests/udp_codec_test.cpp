@@ -1,4 +1,5 @@
 #include "dusklight_online/net/udp_codec.hpp"
+#include "game/semantic_midna_codec.hpp"
 
 #include <cstdlib>
 #include <cstring>
@@ -37,6 +38,57 @@ int main() {
     if (decoded.kind != udp::DecodeKind::Message ||
         decoded.type != udp::PacketType::SemanticPoseMsgpack || decoded.message != small) {
         fail("semantic pose packet type round trip mismatch");
+    }
+    {
+        namespace game = dusklight_online::game;
+        game::SemanticMidnaPose midna;
+        midna.body = {0x1DC, 12.5f, 1.0f};
+        midna.upper = {0x1D7, 8.0f, 1.0f};
+        midna.faceTexture = {0x3A4, 4.0f, 0};
+        midna.drawHair = true;
+        midna.hairShape = 2;
+        midna.chargePalette = 1;
+        midna.hairColors = {255, 100, 120, 30, 0, 0, 0, 195, 195};
+        midna.lockRadius = 603.125f;
+        midna.lockOrigin = {13000.5f, -20.25f, -15980.5f};
+        midna.lockCount = static_cast<uint8_t>(midna.locks.size());
+        midna.morph = 77;
+        midna.riderArms.emplace();
+        uint32_t rng = 0xABCDEF01;
+        const auto next = [&rng]() {
+            rng = rng * 1664525U + 1013904223U;
+            return rng;
+        };
+        for (auto& arm : *midna.riderArms) {
+            for (auto& component : arm) component = static_cast<int16_t>(next() >> 16);
+        }
+        for (auto& lock : midna.locks) {
+            lock.id = next();
+            for (auto& offset : lock.offset) offset = static_cast<float>(next() >> 8) / 4096.0f;
+        }
+        const nlohmann::json charge = {{"type", "semantic_midna"}, {"sequence", 8},
+            {"stage", "F_SP103"}, {"room", 1}, {"layer", 1}, {"is_wolf", true},
+            {"midna_visual_v2", game::encode_semantic_midna(midna)}};
+        encoded = udp::encode_message(charge, "direct1", udp::PacketType::MidnaMsgpack, &error);
+        if (encoded.size() != 1) fail("Midna charge with ten targets exceeded one datagram: " + error);
+        decoder.reset();
+        decoded = decoder.accept(encoded.front().bytes);
+        const auto actual = game::decode_semantic_midna(decoded.message);
+        if (!actual || actual->morph != midna.morph || actual->hairColors != midna.hairColors ||
+            actual->riderArms != midna.riderArms || actual->chargePalette != midna.chargePalette ||
+            actual->lockOrigin != midna.lockOrigin || actual->lockCount != midna.lockCount) {
+            fail("Midna morph factor or charge palette failed the wire round trip");
+        }
+        midna.lockCount = 0;
+        auto transition = charge;
+        transition["sequence"] = 10;
+        transition["midna_visual_v2"] = game::encode_semantic_midna(midna);
+        encoded = udp::encode_message(transition, "direct1", udp::PacketType::MidnaMsgpack, &error);
+        if (encoded.size() != 1) fail("Midna morph exceeded one datagram: " + error);
+        decoder.reset();
+        decoded = decoder.accept(encoded.front().bytes);
+        const auto morphed = game::decode_semantic_midna(decoded.message);
+        if (!morphed || morphed->morph != midna.morph) fail("Midna morph failed the wire round trip");
     }
     // A joined peer can send arbitrary visual payloads. Reject nesting before
     // a recursive parser can exhaust the game's stack.

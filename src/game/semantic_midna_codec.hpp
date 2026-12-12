@@ -15,8 +15,8 @@ inline nlohmann::json encode_midna_clip(const SemanticMidnaClip& clip) {
     return {clip.animation, clip.frame, clip.rate};
 }
 
-// Midna is sampled at half the pose rate. Advance each clip by the game ticks
-// elapsed since its sample so she animates at the same rate as Link.
+// Advance clip playback between samples. The evaluated landmarks are
+// interpolated together when a following sample is already buffered.
 inline SemanticMidnaPose advance_semantic_midna(SemanticMidnaPose pose, uint32_t ticks,
                                                 const SemanticMidnaPose* next = nullptr,
                                                 uint32_t sampleTicks = 0) {
@@ -24,26 +24,65 @@ inline SemanticMidnaPose advance_semantic_midna(SemanticMidnaPose pose, uint32_t
     for (SemanticMidnaClip* clip : {&pose.body, &pose.upper, &pose.facePattern, &pose.faceTexture}) {
         clip->frame += clip->rate * elapsed;
     }
-    if (pose.hairShape == 0 && !pose.absoluteHair) {
+    const bool animatedHair = pose.hairShape != 0 || pose.absoluteHair;
+    if (!animatedHair) {
         pose.face.frame += pose.face.rate * elapsed;
-        return pose;
     }
-    // The face controller can freeze a hair clip while retaining a nonzero
-    // playback rate. Extrapolating it can extend and then snap back a frame.
-    if (next == nullptr || sampleTicks == 0 || ticks > sampleTicks ||
-        pose.form != next->form || pose.hairShape != next->hairShape ||
-        pose.absoluteHair != next->absoluteHair || pose.hairFollowsTarget != next->hairFollowsTarget) {
-        return pose;
-    }
+    if (next == nullptr || sampleTicks == 0 || ticks > sampleTicks || pose.form != next->form) return pose;
     const float alpha = elapsed / static_cast<float>(sampleTicks);
-    if (pose.face.animation == next->face.animation &&
-        std::abs(next->face.frame - pose.face.frame) <= 2.0f * sampleTicks) {
-        pose.face.frame = std::lerp(pose.face.frame, next->face.frame, alpha);
-    }
+    const auto blend = [alpha](auto& values, const auto& following) {
+        for (size_t i = 0; i < values.size(); ++i) values[i] = std::lerp(values[i], following[i], alpha);
+    };
     const auto betweenAngles = [alpha](int16_t start, int16_t finish) {
         const auto difference = static_cast<int16_t>(finish - start);
         return static_cast<int16_t>(start + std::lround(difference * alpha));
     };
+    if (pose.eyeOffset && next->eyeOffset) blend(*pose.eyeOffset, *next->eyeOffset);
+    if (pose.lockRadius > 0 && next->lockRadius > 0) {
+        pose.lockRadius = std::lerp(pose.lockRadius, next->lockRadius, alpha);
+        if (next->lockTextureFrame >= pose.lockTextureFrame) {
+            pose.lockTextureFrame = std::lerp(pose.lockTextureFrame, next->lockTextureFrame, alpha);
+        }
+    }
+    if (pose.lockOrigin && next->lockOrigin) {
+        for (size_t i = 0; i < pose.lockCount; ++i) {
+            auto& lock = pose.locks[i];
+            const auto end = next->locks.begin() + next->lockCount;
+            const auto following = std::find_if(next->locks.begin(), end, [&lock](const auto& target) {
+                return target.id == lock.id;
+            });
+            if (following == end) continue;
+            for (size_t axis = 0; axis < lock.offset.size(); ++axis) {
+                const float delta = (*next->lockOrigin)[axis] - (*pose.lockOrigin)[axis];
+                lock.offset[axis] = std::lerp(lock.offset[axis], following->offset[axis] + delta, alpha);
+            }
+        }
+    }
+    if (pose.riderArms && next->riderArms && pose.armsUseWolfBack == next->armsUseWolfBack) {
+        for (size_t i = 0; i < pose.riderArms->size(); ++i) {
+            auto& arm = (*pose.riderArms)[i];
+            const auto& following = (*next->riderArms)[i];
+            for (size_t axis = 0; axis < 3; ++axis) {
+                arm[axis] = static_cast<int16_t>(std::lround(std::lerp(arm[axis], following[axis], alpha)));
+                arm[axis + 3] = betweenAngles(arm[axis + 3], following[axis + 3]);
+            }
+        }
+    }
+    const bool similarHair = pose.hairShape == next->hairShape && pose.drawHair == next->drawHair &&
+        pose.absoluteHair == next->absoluteHair && pose.hairFollowsTarget == next->hairFollowsTarget;
+    if (!similarHair) return pose;
+    if (pose.hairColors && next->hairColors) {
+        for (size_t i = 0; i < pose.hairColors->size(); ++i) {
+            (*pose.hairColors)[i] = static_cast<int16_t>(
+                std::lround(std::lerp((*pose.hairColors)[i], (*next->hairColors)[i], alpha)));
+        }
+    }
+    if (!animatedHair) return pose;
+    // Native hair clips can freeze with a nonzero rate.
+    if (pose.face.animation == next->face.animation &&
+        std::abs(next->face.frame - pose.face.frame) <= 2.0f * sampleTicks) {
+        pose.face.frame = std::lerp(pose.face.frame, next->face.frame, alpha);
+    }
     for (size_t joint = 0; joint < pose.hairYaw.size(); ++joint) {
         pose.hairYaw[joint] = betweenAngles(pose.hairYaw[joint], next->hairYaw[joint]);
         pose.hairRoll[joint] = betweenAngles(pose.hairRoll[joint], next->hairRoll[joint]);
@@ -72,6 +111,7 @@ inline nlohmann::json encode_semantic_midna(const SemanticMidnaPose& pose) {
     clip("texture", pose.faceTexture);
     field("mask", pose.drawMask, defaults.drawMask);
     field("hair", pose.drawHair, defaults.drawHair);
+    field("ground_shadow", pose.castGroundShadow, false);
     field("absolute_hair", pose.absoluteHair, defaults.absoluteHair);
     field("target_hair", pose.hairFollowsTarget, defaults.hairFollowsTarget);
     field("face_chin", pose.faceStartsAtChin, defaults.faceStartsAtChin);
@@ -85,7 +125,8 @@ inline nlohmann::json encode_semantic_midna(const SemanticMidnaPose& pose) {
     field("lock_radius", pose.lockRadius, defaults.lockRadius);
     field("lock_texture_frame", pose.lockTextureFrame, defaults.lockTextureFrame);
     if (pose.form != SemanticMidnaPose::Form::Rider) state["offset"] = pose.offset;
-    if (pose.form == SemanticMidnaPose::Form::Rider && pose.riderArms) {
+    const bool rider = pose.form == SemanticMidnaPose::Form::Rider;
+    if (pose.riderArms && (rider || !pose.armsUseWolfBack)) {
         std::vector<uint8_t> bytes;
         bytes.reserve(pose.riderArms->size() * pose.riderArms->front().size() * 2);
         for (const auto& joint : *pose.riderArms) {
@@ -95,17 +136,22 @@ inline nlohmann::json encode_semantic_midna(const SemanticMidnaPose& pose) {
                 bytes.push_back(static_cast<uint8_t>(word >> 8));
             }
         }
-        state["rider_arms"] = nlohmann::json::binary(std::move(bytes));
-        field("arms_use_wolf_back", pose.armsUseWolfBack, false);
+        state[rider ? "rider_arms" : "gesture_arms"] = nlohmann::json::binary(std::move(bytes));
+        if (rider) field("arms_use_wolf_back", pose.armsUseWolfBack, false);
     }
     if (pose.eyeOffset) state["eyes"] = *pose.eyeOffset;
     if (pose.hairColors) state["hair_colors"] = *pose.hairColors;
+    if (pose.morph) state["morph"] = *pose.morph;
+    if (pose.chargePalette) state["charge_palette"] = *pose.chargePalette;
+    if (pose.lightTint) state["light_tint"] = *pose.lightTint;
+    field("tired", pose.tired, false);
     if (pose.targetOffset) state["target"] = *pose.targetOffset;
     if (pose.form == SemanticMidnaPose::Form::Shadow) {
         state["shadow_appearance"] = pose.shadowAppearance;
         state["shadow_mist"] = pose.shadowMist;
     }
     if (pose.lockCount > 0) {
+        if (pose.lockOrigin) state["lock_origin"] = *pose.lockOrigin;
         auto locks = nlohmann::json::array();
         for (size_t i = 0; i < pose.lockCount; ++i) {
             locks.push_back({pose.locks[i].id, pose.locks[i].offset});
@@ -193,9 +239,9 @@ inline std::optional<SemanticMidnaPose> decode_semantic_midna(const nlohmann::js
         !read_midna_array(field("offset"), pose.offset, -8192, 8192)) {
         return std::nullopt;
     }
-    const auto& arms = field("rider_arms");
+    const auto& arms = field(pose.form == SemanticMidnaPose::Form::Rider ? "rider_arms" : "gesture_arms");
     SemanticMidnaPose::RiderArms riderArms{};
-    if (pose.form == SemanticMidnaPose::Form::Rider && arms.is_binary() &&
+    if (arms.is_binary() &&
         arms.get_binary().size() == riderArms.size() * riderArms.front().size() * 2) {
         const auto& bytes = arms.get_binary();
         size_t index = 0;
@@ -223,10 +269,18 @@ inline std::optional<SemanticMidnaPose> decode_semantic_midna(const nlohmann::js
     read_midna_clip(field("texture"), pose.faceTexture, textureAnimation);
     readFlag("mask", pose.drawMask);
     readFlag("hair", pose.drawHair);
+    readFlag("ground_shadow", pose.castGroundShadow);
     readFlag("absolute_hair", pose.absoluteHair);
     readFlag("target_hair", pose.hairFollowsTarget);
     readFlag("face_chin", pose.faceStartsAtChin);
     readFlag("arms_use_wolf_back", pose.armsUseWolfBack);
+    readFlag("tired", pose.tired);
+    uint8_t morph;
+    if (read_midna_number(field("morph"), morph, 0, 255)) pose.morph = morph;
+    uint8_t palette;
+    if (read_midna_number(field("charge_palette"), palette, 0, 1)) pose.chargePalette = palette;
+    std::array<int16_t, 3> tint;
+    if (read_midna_array(field("light_tint"), tint, -1024, 1023)) pose.lightTint = tint;
     std::array<float, 4> eyes;
     if (read_midna_array(field("eyes"), eyes, -4, 4)) pose.eyeOffset = eyes;
     std::array<int16_t, 9> hairColors;
@@ -251,6 +305,8 @@ inline std::optional<SemanticMidnaPose> decode_semantic_midna(const nlohmann::js
         pose.targetOffset = targetOffset;
     }
     const auto& locks = field("locks");
+    std::array<float, 3> lockOrigin;
+    if (read_midna_array(field("lock_origin"), lockOrigin, -1000000, 1000000)) pose.lockOrigin = lockOrigin;
     if (locks.is_array() && locks.size() <= pose.locks.size()) {
         for (const auto& lock : locks) {
             SemanticMidnaPose::LockTarget target;
