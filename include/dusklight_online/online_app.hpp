@@ -282,6 +282,7 @@ public:
     static bool inline_kick_unavailable(ModContext*, void*);
     static bool session_active(ModContext*, void*);
     static bool session_inactive(ModContext*, void*);
+    static bool cloud_inactive(ModContext*, void*);
     static bool direct_host_inactive(ModContext*, void*);
     static bool direct_join_inactive(ModContext*, void*);
     static bool relay_host_inactive(ModContext*, void*);

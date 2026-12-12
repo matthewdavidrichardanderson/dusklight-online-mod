@@ -2109,11 +2109,14 @@ ModResult OnlineApp::build_lobby_tab(ModContext*, UiWindowHandle, UiElementHandl
     auto& app = *static_cast<OnlineApp*>(data);
     const bool hosting = app.connectionRole_ == ConnectionRole::Host;
     svc_ui->elem_set_class(mod_ctx, left, "online-form-pane", true);
+    add_button(left, hosting ? "Host lobby" : "Join lobby", &OnlineApp::connect_cloud_pressed,
+               &app, &OnlineApp::session_active, nullptr, "online-primary-action");
+    add_button(left, hosting ? "Stop hosting" : "Disconnect",
+               hosting ? &OnlineApp::stop_hosting_pressed : &OnlineApp::disconnect_pressed, &app,
+               &OnlineApp::cloud_inactive, nullptr, "online-danger-action");
     add_form_string(left, "Player name", app.config_.playerName, 32);
     add_form_string(left, "Lobby name", app.config_.relayRoom, 64);
     add_form_string(left, "Lobby code", app.config_.lobbyCode, 128);
-    add_button(left, hosting ? "Host lobby" : "Join lobby", &OnlineApp::connect_cloud_pressed,
-               &app, &OnlineApp::session_active, nullptr, "online-primary-action");
     svc_ui->pane_add_section(mod_ctx, right, "Cloudflare lobby");
     svc_ui->pane_add_text(mod_ctx, right,
         hosting ? "Choose a lobby code of 6 to 128 characters. Share the lobby name and code with your players."
@@ -2953,6 +2956,10 @@ bool OnlineApp::session_active(ModContext*, void* data) {
 }
 bool OnlineApp::session_inactive(ModContext*, void* data) {
     return !static_cast<OnlineApp*>(data)->transport_.status().enabled;
+}
+bool OnlineApp::cloud_inactive(ModContext*, void* data) {
+    const net::Status status = static_cast<OnlineApp*>(data)->transport_.status();
+    return !status.enabled || status.mode != net::Mode::CloudRoom;
 }
 bool OnlineApp::direct_host_inactive(ModContext*, void* data) {
     const net::Status status = static_cast<OnlineApp*>(data)->transport_.status();
