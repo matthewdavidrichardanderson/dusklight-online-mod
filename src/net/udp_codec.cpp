@@ -28,6 +28,7 @@ struct Header {
 #pragma pack(pop)
 
 static_assert(sizeof(Header) == 58);
+constexpr size_t kMaxMidnaSampleBytes = 4096;
 
 bool is_message_type(PacketType type) {
     return type == PacketType::PoseJson || type == PacketType::PoseMsgpack ||
@@ -63,6 +64,12 @@ std::optional<Header> inspect_header(std::span<const uint8_t> datagram) {
         header.compressedSize == 0 || header.compressedSize > kMaxCompressedBytes ||
         header.uncompressedSize == 0 || header.uncompressedSize > kMaxUncompressedBytes ||
         datagram.size() != sizeof(Header) + header.payloadSize) {
+        return std::nullopt;
+    }
+    if (header.type == static_cast<uint8_t>(PacketType::MidnaMsgpack) &&
+        (header.sequence == 0 || header.chunkCount != 1 || header.chunkIndex != 0 ||
+         header.payloadSize != header.compressedSize || header.payloadSize > kChunkPayloadBytes ||
+         header.uncompressedSize > kMaxMidnaSampleBytes)) {
         return std::nullopt;
     }
     return header;
@@ -203,6 +210,11 @@ std::vector<Datagram> encode_message(const nlohmann::json& message,
     const uint32_t sequence = message.is_object() ? message.value("sequence", 0U) : 0U;
     const size_t chunksNeeded =
         (compressed.size() + kChunkPayloadBytes - 1) / kChunkPayloadBytes;
+    if (type == PacketType::MidnaMsgpack &&
+        (sequence == 0 || chunksNeeded != 1 || raw.size() > kMaxMidnaSampleBytes)) {
+        set_error(error, "Midna sample exceeds the single-datagram wire budget or lacks a sequence");
+        return {};
+    }
     if (chunksNeeded == 0 || chunksNeeded > std::numeric_limits<uint16_t>::max()) {
         set_error(error, "invalid UDP chunk count");
         return {};

@@ -200,6 +200,13 @@ visuals and skips known cross-stage recipients. Pose acknowledgements are
 targeted back to the original sender. Unregistered or sender-spoofed datagrams
 are discarded, and authenticated UDP input is rate limited.
 
+UDP packet type 4 carries independent semantic Midna samples on both relay
+paths. The sender stamps the sample with the matching Link pose sequence.
+These packets need no pose acknowledgements. The relay checks the recipient's
+`want_puppet` and `want_midna` preferences before forwarding, including on the
+targeted mesh fallback route. Samples are capped to a single datagram and
+4096 decoded bytes. Midna's data is absent from Link's pose packets.
+
 UDP packet type 8 carries positional Opus voice: a 21-byte position followed by
 1 to 400 encoded bytes. The relay forwards it only to other members of the same
 room, including through UDP fallback. Clients choose whether to send or play
@@ -233,7 +240,7 @@ Clients explicitly create or join rooms. A successful connection is:
 | `settings` | object | required for `create` |
 | `session_id` | string | no; currently client metadata |
 | `want_puppet` | boolean | no; reserved for preference routing |
-| `want_midna` | boolean | no; reserved for preference routing |
+| `want_midna` | boolean | no; defaults to false and can change via `puppet_preference` |
 | `capabilities.semantic_visual_v1` | boolean | no |
 | `capabilities.semantic_snapshot_delta_v1` | boolean | no |
 

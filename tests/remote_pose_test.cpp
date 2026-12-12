@@ -1,5 +1,6 @@
 #include "dusklight_online/game/wet_state.hpp"
 #include "dusklight_online/game/remote_pose.hpp"
+#include "game/semantic_midna_codec.hpp"
 #include "dusklight_online/game/remote_visibility.hpp"
 
 #include <nlohmann/json.hpp>
@@ -102,6 +103,23 @@ bool decode_and_enforce(const json& message, const PeerPoseSnapshot* previous,
 }  // namespace
 
 int main() {
+    {
+        using dusklight_online::game::SemanticMidnaPose;
+        SemanticMidnaPose sampled;
+        sampled.body = {0x1DC, 10.0f, 1.0f};
+        sampled.upper = {0x1D7, 4.0f, 0.5f};
+        sampled.faceTexture = {0x3A4, 2.0f, 0.0f};
+        const auto advanced = dusklight_online::game::advance_semantic_midna(sampled, 1);
+        if (advanced.body.frame != 11.0f || advanced.upper.frame != 4.5f ||
+            advanced.faceTexture.frame != 2.0f || sampled.body.frame != 10.0f) {
+            std::cerr << "Midna clips were not advanced by their playback rate\n";
+            return 1;
+        }
+        if (dusklight_online::game::advance_semantic_midna(sampled, 0).body.frame != 10.0f) {
+            std::cerr << "Midna advanced without elapsed ticks\n";
+            return 1;
+        }
+    }
     std::string error;
     auto dungeonPose = pose_message(1, "semantic_gameplay");
     dungeonPose["state"]["map_floor"] = -2;
@@ -216,6 +234,130 @@ int main() {
         std::cerr << "semantic matrix container was retained: " << error << '\n';
         return 1;
     }
+
+    json rider = pose_message(1, "semantic_gameplay");
+    rider["state"]["is_wolf"] = true;
+    rider["state"]["midna_rider_v1"] = {
+        {"animation", 0x1DC}, {"frame", 12.5}, {"rate", 1.0}, {"mask", true},
+    };
+    rider["state"]["unchanged_padding"] = std::string(256, 'x');
+    PeerPoseSnapshot riderPose;
+    if (!decode_and_enforce(rider, nullptr, riderPose, error) ||
+        !riderPose.semanticMidna || riderPose.semanticMidna->body.animation != 0x1DC ||
+        riderPose.semanticMidna->body.frame != 12.5f || !riderPose.semanticMidna->drawMask) {
+        std::cerr << "Midna rider did not decode: " << error << '\n';
+        return 1;
+    }
+    using dusklight_online::game::SemanticMidnaPose;
+    auto layeredMidna = *riderPose.semanticMidna;
+    layeredMidna.upper = {0x1D7, 8.0f, 1.0f};
+    layeredMidna.face = {0x21D, 2.0f, 0.5f};
+    layeredMidna.facePattern = {0x405, 3.0f, 0.0f};
+    layeredMidna.faceTexture = {0x3A4, 4.0f, 0.0f};
+    layeredMidna.drawHair = true;
+    layeredMidna.hairShape = 2;
+    layeredMidna.faceStartsAtChin = true;
+    layeredMidna.hands = {0, 3};
+    layeredMidna.riderArms.emplace();
+    layeredMidna.armsUseWolfBack = true;
+    layeredMidna.eyeOffset = {-0.125f, 0.0625f, 0.125f, 0.0625f};
+    layeredMidna.hairColors = {255, 100, 120, 30, 0, 0, 0, 195, 195};
+    (*layeredMidna.riderArms)[3] = {-1280, 640, 1536, 512, -1024, 4096};
+    (*layeredMidna.riderArms)[7] = {1280, 640, 1536, -512, 1024, -4096};
+    layeredMidna.hairScale[4] = 1.5f;
+    layeredMidna.lockRadius = 600.0f;
+    layeredMidna.locks[0] = {42, {5.0f, 6.0f, 7.0f}};
+    layeredMidna.lockCount = 1;
+    rider["state"].erase("midna_rider_v1");
+    rider["state"]["midna_visual_v2"] = dusklight_online::game::encode_semantic_midna(layeredMidna);
+    if (!decode_and_enforce(rider, nullptr, riderPose, error) || !riderPose.semanticMidna ||
+        rider["state"]["midna_visual_v2"].contains("offset") ||
+        !riderPose.semanticMidna->faceStartsAtChin ||
+        riderPose.semanticMidna->riderArms != layeredMidna.riderArms ||
+        !riderPose.semanticMidna->armsUseWolfBack ||
+        riderPose.semanticMidna->eyeOffset != layeredMidna.eyeOffset ||
+        riderPose.semanticMidna->hairColors != layeredMidna.hairColors ||
+        riderPose.semanticMidna->upper.animation != 0x1D7 ||
+        riderPose.semanticMidna->face.animation != 0x21D ||
+        riderPose.semanticMidna->facePattern.animation != 0x405 ||
+        riderPose.semanticMidna->faceTexture.animation != 0x3A4 ||
+        riderPose.semanticMidna->faceTexture.frame != 4.0f ||
+        riderPose.semanticMidna->hands[1] != 3 || riderPose.semanticMidna->hairScale[4] != 1.5f ||
+        riderPose.semanticMidna->lockRadius != 600.0f || riderPose.semanticMidna->lockCount != 1 ||
+        riderPose.semanticMidna->locks[0].id != 42) {
+        std::cerr << "layered Midna did not decode: " << error << '\n';
+        return 1;
+    }
+    const auto charging = *riderPose.semanticMidna;
+    auto nextCharge = charging;
+    nextCharge.hairRoll[4] = 4000;
+    nextCharge.hairScale[13] = 2.0f;
+    const auto heldCharge = dusklight_online::game::advance_semantic_midna(charging, 1);
+    const auto midpoint = dusklight_online::game::advance_semantic_midna(charging, 1, &nextCharge, 2);
+    if (heldCharge.face.frame != charging.face.frame || midpoint.face.frame != charging.face.frame ||
+        midpoint.hairRoll[4] != 2000 || midpoint.hairScale[13] != 1.5f) {
+        std::cerr << "Midna charge extrapolated a frozen face clip or skipped a hair midpoint\n";
+        return 1;
+    }
+    json invalidLayer = rider;
+    invalidLayer["state"]["midna_visual_v2"]["pattern"][0] = 0x3A4;
+    invalidLayer["state"]["midna_visual_v2"]["hair_scale"][1] = -99;
+    invalidLayer["state"]["midna_visual_v2"]["rider_arms"].get_binary().pop_back();
+    PeerPoseSnapshot fallbackRider;
+    if (!decode_and_enforce(invalidLayer, nullptr, fallbackRider, error) ||
+        !fallbackRider.semanticMidna || fallbackRider.semanticMidna->body.animation != 0x1DC ||
+        fallbackRider.semanticMidna->riderArms.has_value() ||
+        fallbackRider.semanticMidna->facePattern.animation != 0 ||
+        fallbackRider.semanticMidna->faceTexture.animation != 0x3A4 ||
+        fallbackRider.semanticMidna->hairScale[4] != 1.0f) {
+        std::cerr << "invalid optional Midna layer hid or distorted the rider: " << error << '\n';
+        return 1;
+    }
+    json shadow = rider;
+    shadow["state"]["is_wolf"] = false;
+    layeredMidna.form = SemanticMidnaPose::Form::Shadow;
+    layeredMidna.shadowAppearance = {1.0f, 2.0f, 3.0f, 4.0f};
+    layeredMidna.offset = {10.0f, 20.0f, -30.0f};
+    shadow["state"]["midna_visual_v2"] = dusklight_online::game::encode_semantic_midna(layeredMidna);
+    PeerPoseSnapshot shadowPose;
+    if (!decode_and_enforce(shadow, nullptr, shadowPose, error) || !shadowPose.semanticMidna ||
+        shadowPose.semanticMidna->form != SemanticMidnaPose::Form::Shadow ||
+        shadow["state"]["midna_visual_v2"].contains("rider_arms") ||
+        shadowPose.semanticMidna->offset[2] != -30.0f ||
+        shadowPose.semanticMidna->shadowAppearance[3] != 4.0f) {
+        std::cerr << "human Link's shadow Midna did not decode: " << error << '\n';
+        return 1;
+    }
+    json invalidRider = rider;
+    invalidRider["sequence"] = 2;
+    invalidRider["state"]["midna_visual_v2"]["body"][0] = 0xFFFF;
+    PeerPoseSnapshot noRiderPose;
+    if (!decode_and_enforce(invalidRider, &riderPose, noRiderPose, error) ||
+        noRiderPose.semanticMidna) {
+        std::cerr << "invalid Midna state affected the Link pose: " << error << '\n';
+        return 1;
+    }
+    dusklight_online::game::clear_remote_pose_history();
+    json dismounted = rider;
+    dismounted["sequence"] = 2;
+    dismounted["state"].erase("midna_visual_v2");
+    if (!dusklight_online::game::prepare_remote_pose_delta(
+            rider, "midna-peer", 7, 1, 0, true, false, error) ||
+        !dusklight_online::game::prepare_remote_pose_delta(
+            dismounted, "midna-peer", 7, 2, 1, true, false, error) ||
+        !dismounted.value("snapshot_delta_v1", false)) {
+        std::cerr << "Midna removal did not encode as a delta: " << error << '\n';
+        return 1;
+    }
+    dusklight_online::game::clear_remote_pose_history();
+    if (!dusklight_online::game::expand_remote_pose_delta(rider, "midna-peer", 7, 1, error) ||
+        !dusklight_online::game::expand_remote_pose_delta(dismounted, "midna-peer", 7, 2, error) ||
+        !decode_and_enforce(dismounted, &riderPose, noRiderPose, error) ||
+        noRiderPose.semanticMidna) {
+        std::cerr << "Midna removal did not clear the previous rider: " << error << '\n';
+        return 1;
+    }
+    dusklight_online::game::clear_remote_pose_history();
 
     // Final-fight readiness drives the progression invitation independently
     // of actor sync. Preserve it through full poses and semantic deltas.

@@ -19,9 +19,6 @@ bool decode_peer_pose(const nlohmann::json& message, const std::string& peerId,
 bool enforce_semantic_pose_invariants(dusk::multiplayer::PeerPoseSnapshot& pose,
                                       std::string& error);
 
-bool merge_midna_pose(const nlohmann::json& message,
-                      dusk::multiplayer::PeerPoseSnapshot& pose,
-                      std::string& error);
 
 bool expand_remote_pose_delta(nlohmann::json& message, const std::string& peerId,
                               uint8_t packetType, uint32_t sequence,

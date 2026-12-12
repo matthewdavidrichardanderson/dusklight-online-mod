@@ -21,6 +21,7 @@
 #include "dusklight_online/game/pose_prediction.hpp"
 #include "dusklight_online/game/visual_bridge.hpp"
 #include "dusklight_online/logging.hpp"
+#include "game/semantic_midna_codec.hpp"
 
 #include "d/dolzel.h" // Public game umbrella must precede individual game headers.
 
@@ -3820,8 +3821,7 @@ void GameAdapter::update(bool syncFlagsEnabled, bool syncWorldEnabled, bool remo
                            peerPoses_, transport_.peers(), playerLocations, playerLatencies,
                            promptView);
     dusk::multiplayer::set_remote_actor_options(
-                                                dusk::multiplayer::kRemoteMidnaStreamingEnabled &&
-                                                    displayMidnaEnabled,
+                                                displayMidnaEnabled,
                                                 status.welcomed && syncWorldEnabled &&
                                                 status.settings.syncWorld,
                                                 remoteCollisionEnabled && !dComIfGp_event_runCheck(),
@@ -3838,6 +3838,9 @@ void GameAdapter::update(bool syncFlagsEnabled, bool syncWorldEnabled, bool remo
     }
     poseTimingUpdate_ = timingNow;
     const bool visualReceiveActive = status.welcomed && remoteModelEnabled;
+    if (!visualReceiveActive || !remoteGameplayReady || !displayMidnaEnabled) {
+        midnaSamples_.clear();
+    }
     if (!visualReceiveActive) {
         peerPoses_.clear();
         posePlayback_.clear();
@@ -3863,6 +3866,26 @@ void GameAdapter::update(bool syncFlagsEnabled, bool syncWorldEnabled, bool remo
             }
         }
         for (auto& [peerId, pose] : presentedPoses_) {
+            pose.semanticMidna.reset();
+            const auto samples = midnaSamples_.find(peerId);
+            if (samples != midnaSamples_.end() && !pose.isTransforming &&
+                pose.visualMode == dusk::multiplayer::PeerPoseSnapshot::VisualMode::SemanticGameplay) {
+                const auto after = samples->second.upper_bound(pose.sequence);
+                if (after != samples->second.begin()) {
+                    const auto& [tick, midna] = *std::prev(after);
+                    if (midna.pose && pose.sequence - tick <= 12 && pose.stage == midna.stage &&
+                        pose.room == midna.room && pose.layer == midna.layer && pose.isWolf == midna.wolf) {
+                        const MidnaSample* following =
+                            after != samples->second.end() && after->first - tick <= 4 ? &after->second : nullptr;
+                        const bool sameScope = following && following->pose && following->stage == midna.stage &&
+                            following->room == midna.room && following->layer == midna.layer &&
+                            following->wolf == midna.wolf;
+                        pose.semanticMidna = advance_semantic_midna(
+                            *midna.pose, std::min(pose.sequence - tick, 3U),
+                            sameScope ? &*following->pose : nullptr, sameScope ? after->first - tick : 0);
+                    }
+                }
+            }
             if (pose.ageTicks < std::numeric_limits<uint32_t>::max()) ++pose.ageTicks;
             const auto latest = peerPoses_.find(peerId);
             if (latest != peerPoses_.end()) {
@@ -3945,11 +3968,43 @@ void GameAdapter::update(bool syncFlagsEnabled, bool syncWorldEnabled, bool remo
         nlohmann::json poseMessage;
         LocalPoseDiagnostics poseDiagnostics;
         const uint32_t nextSequence = localPoseSequence_ + 1;
+        const bool captureMidna = transport_.has_midna_receivers();
+        const bool sendMidna = captureMidna && nextSequence % 2 == 0;
         if (build_local_pose(nextSequence, stage_ready() && !manualTransitionActive_,
-                             matrixStreamingEnabled, poseMessage,
+                             matrixStreamingEnabled, captureMidna, poseMessage,
                              &poseDiagnostics)) {
+                auto& state = poseMessage.at("state");
+                nlohmann::json midnaMessage;
+                if (const auto midna = state.find("midna_visual_v2"); midna != state.end()) {
+                    if (sendMidna) {
+                        midnaMessage = {{"type", "semantic_midna"}, {"sequence", nextSequence},
+                                        {"stage", state.at("stage")}, {"room", state.at("room")},
+                                        {"layer", state.at("layer")}, {"is_wolf", state.at("is_wolf")},
+                                        {"midna_visual_v2", std::move(*midna)}};
+                    }
+                    state.erase(midna);
+                }
                 if (transport_.send_visual(poseMessage, activePoseType)) {
                     localPoseSequence_ = nextSequence;
+                    if (!midnaMessage.is_null()) {
+                        transport_.send_visual(midnaMessage, net::udp::PacketType::MidnaMsgpack);
+                        if (visual_wire_trace_enabled()) {
+                            const auto stats = transport_.last_midna_send_stats();
+                            const auto& visual = midnaMessage.at("midna_visual_v2");
+                            const auto locks = visual.is_object() && visual.contains("locks") ?
+                                visual.at("locks").size() : 0;
+                            std::ostringstream line;
+                            line << "MIDNA_WIRE_TX seq=" << nextSequence
+                                 << " sample_bytes=" << stats.sampleBytes
+                                 << " destinations=" << stats.destinations
+                                 << " queued_datagrams=" << stats.queuedDatagrams
+                                 << " queued_bytes=" << stats.queuedBytes
+                                 << " hair_shape=" << (visual.is_object() ? visual.value("hair_shape", 0) : 0)
+                                 << " lock_targets=" << locks
+                                 << " hidden=" << visual.is_null();
+                            dusklight_online::log_info(line.str());
+                        }
+                    }
                     const net::VisualSendStats wireStats =
                         transport_.last_visual_send_stats();
                     if (visual_wire_trace_enabled() && wireStats.sequence == nextSequence &&
@@ -4565,13 +4620,23 @@ ApplyResult GameAdapter::consume_udp(const net::Event& event) {
         // and makes correctness depend on that operation staying idempotent.
         const nlohmann::json& expandedMessage = event.message;
         const std::string type = expandedMessage.value("type", std::string());
-        if (type == "midna_pose") {
-            auto existing = peerPoses_.find(event.peerId);
-            if (existing == peerPoses_.end()) return ApplyResult::Deferred;
-            std::string error;
-            if (!merge_midna_pose(expandedMessage, existing->second, error)) {
-                return error.empty() ? ApplyResult::IgnoredByPolicy : reject(std::move(error));
+        if (event.udpType == net::udp::PacketType::MidnaMsgpack) {
+            const auto visual = expandedMessage.find("midna_visual_v2");
+            const bool hidden = visual != expandedMessage.end() && visual->is_null();
+            const auto midna = decode_semantic_midna(expandedMessage);
+            if (type != "semantic_midna" || (!hidden && !midna) ||
+                !expandedMessage.contains("stage") || !expandedMessage["stage"].is_string() ||
+                !expandedMessage.contains("room") || !expandedMessage["room"].is_number_integer() ||
+                !expandedMessage.contains("layer") || !expandedMessage["layer"].is_number_integer() ||
+                !expandedMessage.contains("is_wolf") || !expandedMessage["is_wolf"].is_boolean()) {
+                return ApplyResult::IgnoredByPolicy;
             }
+            auto& history = midnaSamples_[event.peerId];
+            history.insert_or_assign(event.udpSequence, MidnaSample{
+                midna, expandedMessage["stage"].get<std::string>(),
+                expandedMessage["room"].get<int>(), expandedMessage["layer"].get<int>(),
+                expandedMessage["is_wolf"].get<bool>()});
+            while (history.size() > 8) history.erase(history.begin());
             return ApplyResult::Applied;
         }
         if (type != "pose") return reject("unexpected UDP visual message type: " + type);
@@ -4583,6 +4648,7 @@ ApplyResult GameAdapter::consume_udp(const net::Event& event) {
             if (error == "stale pose sequence") return ApplyResult::IgnoredByPolicy;
             return reject(std::move(error));
         }
+        pose.semanticMidna.reset();
         if (event.udpType == net::udp::PacketType::SemanticPoseMsgpack &&
             !enforce_semantic_pose_invariants(pose, error)) {
             return reject(std::move(error));
@@ -4913,6 +4979,7 @@ void GameAdapter::peer_left(std::string_view peerId) {
     peerProgressionStates_.erase(key);
     peerProgressionAges_.erase(key);
     peerPoses_.erase(key);
+    midnaSamples_.erase(key);
     posePlayback_.erase(key);
     poseTiming_.erase(key);
     presentedPoses_.erase(key);
@@ -5002,6 +5069,7 @@ void GameAdapter::reset_session() {
     peerProgressionStates_.clear();
     peerProgressionAges_.clear();
     peerPoses_.clear();
+    midnaSamples_.clear();
     posePlayback_.clear();
     presentedPoses_.clear();
     clear_remote_pose_history();

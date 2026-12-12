@@ -2,6 +2,7 @@
 #include "dusklight_online/game/local_pose.hpp"
 #include "dusklight_online/game/audio_bridge.hpp"
 #include "dusklight_online/game/local_event_visibility.hpp"
+#include "dusklight_online/game/semantic_midna.hpp"
 
 #include "d/dolzel.h"
 
@@ -262,7 +263,7 @@ json audio_json(const std::vector<dusk::multiplayer::RemoteAudioEvent>& events) 
 }  // namespace
 
 bool build_local_pose(uint32_t sequence, bool manualSyncReady,
-                      bool matrixStreamingEnabled, json& poseMessage,
+                      bool matrixStreamingEnabled, bool sendMidna, json& poseMessage,
                       LocalPoseDiagnostics* diagnostics) {
     if (diagnostics != nullptr) *diagnostics = {};
     fopAc_ac_c* player = dComIfGp_getPlayer(0);
@@ -687,6 +688,9 @@ bool build_local_pose(uint32_t sequence, bool manualSyncReady,
         {"audio_events", audio_json(audioEvents)},
         {"active_audio_events", audio_json(activeAudioEvents)},
     };
+    if (semanticGameplay && sendMidna && !matrixStreamingEnabled && !transforming) {
+        capture_semantic_midna(state, *link);
+    }
     if (semanticGameplay && spinnerVisualValid) {
         // Spinner is reconstructed as a passive display model. These are the
         // inputs to daSpinner_c::setMatrix(), not a streamed model skeleton;

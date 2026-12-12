@@ -129,6 +129,14 @@ private:
     std::map<std::string, uint32_t> peerProgressionAges_;
     std::deque<RoutedMessage> deferredFaronInbound_;
     std::map<std::string, dusk::multiplayer::PeerPoseSnapshot> peerPoses_;
+    struct MidnaSample {
+        std::optional<SemanticMidnaPose> pose;
+        std::string stage;
+        int room;
+        int layer;
+        bool wolf;
+    };
+    std::map<std::string, std::map<uint32_t, MidnaSample>> midnaSamples_;
     std::map<std::string, PosePlayback<dusk::multiplayer::PeerPoseSnapshot>> posePlayback_;
     std::map<std::string, dusk::multiplayer::PeerPoseSnapshot> presentedPoses_;
     struct PoseTiming {

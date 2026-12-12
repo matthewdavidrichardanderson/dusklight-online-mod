@@ -788,7 +788,8 @@ void OnlineApp::update() {
     bool protocolFatal = false;
     while (transport_.has_events()) {
         net::Event event = transport_.pop_event();
-        if (event.kind == net::EventKind::UdpMessage) {
+        if (event.kind == net::EventKind::UdpMessage &&
+            event.udpType != net::udp::PacketType::MidnaMsgpack) {
             ++timing.poses;
             auto& previous = timing.sequences[event.peerId + ":" + std::to_string(static_cast<int>(event.udpType))];
             if (previous && event.udpSequence > previous && event.udpSequence - previous > 1)
@@ -802,8 +803,9 @@ void OnlineApp::update() {
             if (voice_ != nullptr) voice_->peer_left(event.peerId);
             if (speedrunRequestId_ != 0 && speedrunParticipants_.contains(event.peerId))
                 cancel_speedrun_start("Speedrun start cancelled: a player left.");
-        } else if (event.kind == net::EventKind::PeerJoined && speedrunRequestId_ != 0) {
-            cancel_speedrun_start("Speedrun start cancelled: player list changed.");
+        } else if (event.kind == net::EventKind::PeerJoined) {
+            livePublishInitialized_ = false;
+            if (speedrunRequestId_ != 0) cancel_speedrun_start("Speedrun start cancelled: player list changed.");
         }
         if (event.kind == net::EventKind::Message &&
             event.message.value("type", std::string()) == "owner_changed" &&
@@ -1012,7 +1014,7 @@ void OnlineApp::update() {
         // setting that another peer can enable or disable.
         const bool matrixStreamingEnabled = game::matrix_streaming_enabled();
         game_->update(syncFlagsEnabled, syncWorldEnabled, remoteModelEnabled,
-                      bool_value(config_.nameLabels, true), false,
+                      bool_value(config_.nameLabels, true), bool_value(config_.displayMidna, false),
                       matrixStreamingEnabled,
                       remoteCollisionEnabled, pvpEnabled,
                       bool_value(config_.playerList, false));
@@ -1585,7 +1587,7 @@ void OnlineApp::host_direct() {
     config.port = static_cast<uint16_t>(port);
     config.settings = configured_settings();
     config.wantPuppet = config.settings.dummyModel;
-    config.wantMidna = false;
+    config.wantMidna = bool_value(config_.displayMidna, false);
     config.sessionId = dusk::multiplayer::make_session_token(9);
     config.sessionKey = dusk::multiplayer::make_session_token(16);
     dusk::multiplayer::InviteCodePayload invite;
@@ -1633,7 +1635,7 @@ void OnlineApp::join_direct() {
     config.sessionKey = invite->sessionKey;
     config.settings = configured_settings();
     config.wantPuppet = bool_value(config_.dummyModel, true);
-    config.wantMidna = false;
+    config.wantMidna = bool_value(config_.displayMidna, false);
     if (!transport_.start_direct_join(config, &error)) {
         statusMessage_ = "Direct join failed: " + error;
         game::push_online_notification(
@@ -1657,6 +1659,7 @@ void OnlineApp::connect_cloud_lobby() {
     cloud.createRoom = hosting;
     cloud.settings = configured_settings();
     cloud.wantPuppet = cloud.settings.dummyModel;
+    cloud.wantMidna = bool_value(config_.displayMidna, false);
     const char* failure = hosting ? "Could not host the lobby" : "Could not join the lobby";
     std::string error;
     if (!transport_.start_cloud_room(cloud, net::make_sdk_room_channel(), &error)) {
@@ -1679,6 +1682,7 @@ void OnlineApp::host_relay() {
     config.createRoom = true;
     config.settings = configured_settings();
     config.wantPuppet = config.settings.dummyModel;
+    config.wantMidna = bool_value(config_.displayMidna, false);
     const std::string code = string_value(config_.relayCode);
     std::string error;
     const auto endpoint = dusk::multiplayer::decode_invite_code(code, &error);
@@ -1736,6 +1740,7 @@ void OnlineApp::join_relay() {
     config.createRoom = false;
     config.settings = configured_settings();
     config.wantPuppet = bool_value(config_.dummyModel, true);
+    config.wantMidna = bool_value(config_.displayMidna, false);
     if (!transport_.start_relay(config, &error)) {
         statusMessage_ = "NAT/Relay join failed: " + error;
         game::push_online_notification(
@@ -1780,7 +1785,7 @@ void OnlineApp::publish_live_options() {
     // or owner migration, and the puppet preference must follow the active
     // room model rather than a joiner's stale local preference.
     const bool wantsPuppet = status.settings.dummyModel;
-    const bool wantsMidna = false;
+    const bool wantsMidna = wantsPuppet && bool_value(config_.displayMidna, false);
 
     if (!livePublishInitialized_) {
         lastWantPuppet_ = !wantsPuppet; // force one preference publication
@@ -2050,6 +2055,10 @@ ModResult OnlineApp::build_settings_tab(ModContext*, UiWindowHandle, UiElementHa
         left, UI_CONTROL_TOGGLE, "Name labels", app.config_.nameLabels,
         0, 0, 1, 0, nullptr, nullptr, nullptr, nullptr,
         "<p>Show each connected player's name above their Link model.</p>");
+    add_bound_control(
+        left, UI_CONTROL_TOGGLE, "Remote Midna", app.config_.displayMidna,
+        0, 0, 1, 0, nullptr, nullptr, nullptr, nullptr,
+        "<p>Show remote Midna, including her Wolf Link rider and shadow forms.</p>");
     add_bound_control(
         left, UI_CONTROL_TOGGLE, "Player list overlay", app.config_.playerList,
         0, 0, 1, 0, nullptr, nullptr, nullptr, nullptr,

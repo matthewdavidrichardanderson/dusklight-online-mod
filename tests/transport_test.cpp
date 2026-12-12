@@ -1,6 +1,7 @@
 #include "dusklight_online/net/transport.hpp"
 #include "dusklight_online/game/pose_playback.hpp"
 #include "cave_map_packet.hpp"
+#include "game/semantic_midna_codec.hpp"
 
 #if defined(_WIN32)
     #include <winsock2.h>
@@ -15,6 +16,7 @@
 #include <cstdlib>
 #include <iostream>
 #include <string>
+#include <string_view>
 #include <thread>
 
 using dusklight_online::net::DirectHostConfig;
@@ -114,9 +116,56 @@ void pump(Transport& host, Transport& first, Transport& second, int ticks = 300)
     }
 }
 
+int measure_midna_wire() {
+    using namespace dusklight_online;
+    game::SemanticMidnaPose idle;
+    idle.body = {0x1DC, 12.5f, 1.0f};
+    idle.upper = {0x1D7, 8.0f, 1.0f};
+    idle.facePattern = {0x405, 2.0f, 0.0f};
+    idle.faceTexture = {0x3A4, 2.0f, 0.0f};
+    idle.drawMask = idle.drawHair = idle.armsUseWolfBack = true;
+    idle.eyeOffset = {-0.14f, 0.05f, 0.13f, 0.045f};
+    idle.hairColors = {80, 0, 0, 180, 135, 0, 0, 195, 195};
+    idle.hairYaw = {-160, 84, 307, -170, -208};
+    idle.hairRoll = {120, -846, -98, 140, 198};
+    idle.hairScale = {1,1,1, 1,1,1, 1,1,1, 0.92f,0.95f,1, 0.86f,0.9f,1};
+    idle.riderArms.emplace();
+    for (size_t joint = 0; joint < idle.riderArms->size(); ++joint) {
+        for (size_t component = 0; component < (*idle.riderArms)[joint].size(); ++component) {
+            (*idle.riderArms)[joint][component] = static_cast<int16_t>(
+                int(joint) * 601 - int(component) * 517);
+        }
+    }
+    auto charge = idle;
+    charge.hairShape = 1;
+    charge.absoluteHair = charge.hairFollowsTarget = true;
+    charge.hairRoll = {-16384, -10000, -5000, -511, 839};
+    charge.hairColors = {255, 100, 120, 30, 0, 0, 0, 195, 195};
+    charge.lockRadius = 600.25f;
+    charge.lockTextureFrame = 32.5f;
+    auto locked = charge;
+    locked.hairShape = 2;
+    locked.targetOffset = {42.5f, 11.5f, 73.0f};
+    locked.lockCount = static_cast<uint8_t>(locked.locks.size());
+    for (size_t i = 0; i < locked.locks.size(); ++i) {
+        locked.locks[i] = {static_cast<uint32_t>(1208 + i), {51.2f * float(i), 10.2f + float(i), -91.1f * float(i)}};
+    }
+    for (const auto& [label, pose] : {std::pair{"idle", idle}, std::pair{"charge", charge},
+                                     std::pair{"charge with ten targets", locked}}) {
+        const nlohmann::json sample{{"type", "semantic_midna"}, {"sequence", 2000},
+            {"stage", "F_SP103"}, {"room", 0}, {"layer", 0}, {"is_wolf", true},
+            {"midna_visual_v2", game::encode_semantic_midna(pose)}};
+        const auto packet = net::udp::encode_message(sample, "direct1", net::udp::PacketType::MidnaMsgpack);
+        if (packet.size() != 1) fail("Midna measurement sample exceeded one datagram");
+        std::cout << label << ": " << packet.front().bytes.size() << " bytes per datagram\n";
+    }
+    return 0;
+}
+
 }  // namespace
 
-int main() {
+int main(int argc, char** argv) {
+    if (argc == 2 && std::string_view(argv[1]) == "--measure-midna-wire") return measure_midna_wire();
     constexpr dusklight_online::net::RoomSettings defaults{};
     static_assert(defaults.dummyModel && defaults.syncFlags && defaults.saveRecovery &&
                   !defaults.syncWorld &&
@@ -376,6 +425,61 @@ int main() {
         udpPose.value("client_id", "") != alice.status().clientId ||
         udpPose.value("state", nlohmann::json::object()).value("x", 0.0f) != 9.5f) {
         fail("direct UDP pose was not routed through the host");
+    }
+
+    {
+        using namespace dusklight_online;
+        constexpr auto midnaType = net::udp::PacketType::MidnaMsgpack;
+        game::SemanticMidnaPose rider;
+        rider.body = {0x1DC, 12.5f, 1.0f};
+        rider.upper = {0x1D7, 8.0f, 1.0f};
+        rider.facePattern = {0x405, 2.0f, 0.0f};
+        rider.faceTexture = {0x3A4, 2.0f, 0.0f};
+        rider.drawMask = rider.drawHair = true;
+        rider.riderArms.emplace();
+        for (size_t i = 0; i < rider.riderArms->size(); ++i) {
+            for (size_t j = 0; j < (*rider.riderArms)[i].size(); ++j) {
+                (*rider.riderArms)[i][j] = static_cast<int16_t>(i * 601 - j * 517);
+            }
+        }
+        nlohmann::json midna = {{"type", "semantic_midna"}, {"sequence", 2000},
+                                {"stage", "F_SP103"}, {"room", 0}, {"layer", 0}, {"is_wolf", true},
+                                {"midna_visual_v2", game::encode_semantic_midna(rider)}};
+        // Worst case: arm values are deliberately incompressible. Measured at 357 bytes
+        // including the 58-byte header; real poses are smaller. Keep this a single datagram.
+        const auto wire = net::udp::encode_message(midna, alice.status().clientId, midnaType);
+        if (wire.size() != 1 || wire.front().bytes.size() > 400) {
+            fail("representative Midna rider exceeded its single-packet bandwidth budget: " +
+                 std::to_string(wire.size()) + " datagrams, " +
+                 std::to_string(wire.empty() ? 0 : wire.front().bytes.size()) + " bytes");
+        }
+        std::cout << "Representative Midna rider datagram: " << wire.front().bytes.size() << " bytes\n";
+        if (alice.has_midna_receivers() || alice.send_visual(midna, midnaType)) {
+            fail("Midna sent without a subscriber");
+        }
+        if (!bob.publish_visual_preferences(true, true)) fail("Midna opt-in publish");
+        pump(host, alice, bob, 40);
+        if (!alice.has_midna_receivers() || !alice.send_visual(midna, midnaType)) {
+            fail("direct guest could not send to opted-in Midna receiver");
+        }
+        pump(host, alice, bob, 40);
+        if (!drain_udp_for_sequence(bob, 2000) || drain_udp_for_sequence(host, 2000)) {
+            fail("Midna was not forwarded solely to the opted-in guest");
+        }
+        if (!bob.publish_visual_preferences(true, false)) fail("Midna opt-out publish");
+        pump(host, alice, bob, 40);
+        midna["sequence"] = 2001;
+        if (alice.has_midna_receivers() || alice.send_visual(midna, midnaType)) {
+            fail("guest continued sending Midna after last receiver opted out");
+        }
+        if (!host.publish_visual_preferences(true, true)) fail("host Midna opt-in publish");
+        pump(host, alice, bob, 40);
+        if (!alice.send_visual(midna, midnaType)) fail("direct guest could not send Midna to host");
+        pump(host, alice, bob, 40);
+        if (!drain_udp_for_sequence(host, 2001) || drain_udp_for_sequence(bob, 2001)) {
+            fail("Midna was not delivered solely to the opted-in host");
+        }
+        if (!host.publish_visual_preferences(true, false)) fail("host Midna opt-out publish");
     }
 
     // The packet is encrypted by Alice's connection, but its visual header

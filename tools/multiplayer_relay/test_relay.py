@@ -518,6 +518,32 @@ class RelayTests(unittest.TestCase):
         with self.assertRaises(socket.timeout):
             receiver.udp.recvfrom(2048)
 
+    def test_midna_toggle_filters_udp_and_mesh_fallback(self) -> None:
+        sender, sw = self.join("MidnaSender", "midna-routing")
+        receiver, rw = self.join("MidnaReceiver", "midna-routing")
+        self.assertFalse(sender.expect_type("peer_joined")["want_midna"])
+        sender.register_udp(sw)
+        receiver.register_udp(rw)
+        receiver.udp.settimeout(0.25)
+        address = ("127.0.0.1", self.relay.port)
+        prefix = b"DPF1" + struct.pack(
+            "<QQ", int(sw["client_id"].split("_", 1)[1]), int(rw["client_id"].split("_", 1)[1])
+        )
+        for sequence, enabled in enumerate((False, True, False), start=1):
+            receiver.send({"type": "puppet_preference", "want_puppet": True, "want_midna": enabled})
+            self.assertEqual(sender.expect_type("puppet_preference")["want_midna"], enabled)
+            midna = udp_packet(4, sw["client_id"], b"midna-visual", sequence)
+            for packet in (midna, prefix + midna):
+                sender.udp.sendto(packet, address)
+                if enabled:
+                    self.assertEqual(receiver.udp.recvfrom(2048)[0], packet)
+                else:
+                    with self.assertRaises(socket.timeout):
+                        receiver.udp.recvfrom(2048)
+            link = udp_packet(7, sw["client_id"], b"link-visual", sequence)
+            sender.udp.sendto(prefix + link, address)
+            self.assertEqual(receiver.udp.recvfrom(2048)[0], prefix + link)
+
     def test_udp_ack_routing_and_plaintext_rebind_rejection(self) -> None:
         sender, sender_welcome = self.join("UdpAckSender", "udp-ack-rebind")
         receiver, receiver_welcome = self.join("UdpAckReceiver", "udp-ack-rebind")

@@ -1,5 +1,7 @@
 #pragma once
 
+#include "dusklight_online/game/semantic_midna.hpp"
+
 #include <array>
 #include <cstddef>
 #include <cstdint>
@@ -12,8 +14,6 @@ class fopAc_ac_c;
 
 namespace dusk::multiplayer {
 
-// Remote Midna streaming is disabled because its matrix stream is not sent.
-inline constexpr bool kRemoteMidnaStreamingEnabled = false;
 inline constexpr size_t kFishingRodLineSampleCount = 21;
 
 struct RemoteModelMatrixSnapshot {
@@ -250,6 +250,7 @@ struct PeerPoseSnapshot {
     bool midnaHandDraw = false;
     bool midnaHairDraw = false;
     bool midnaShadowForm = false;
+    std::optional<dusklight_online::game::SemanticMidnaPose> semanticMidna;
     bool heavyBoots = false;
     bool zoraMaskDraw = false;
     bool magicArmorPowered = true;

@@ -1436,6 +1436,10 @@ void sync_remote_link_actor_dummies(const std::map<std::string, PeerPoseSnapshot
             dummy.lanternPresentationValid = false;
         }
         actor->setRemotePose(presentedActorPos, presentedAngleY, static_cast<s8>(pose.room));
+        actor->setSemanticMidna(
+            presentationMode == ReceiverPresentationMode::SemanticGameplay &&
+                    display_remote_midna_enabled() ?
+                pose.semanticMidna : std::nullopt);
         const bool applyActionState =
             presentationMode != ReceiverPresentationMode::SemanticGameplay ||
             dummy.semanticActionSequence != (pose.presentationSequence ? pose.presentationSequence : pose.sequence);

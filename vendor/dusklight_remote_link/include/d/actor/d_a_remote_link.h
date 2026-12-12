@@ -30,6 +30,7 @@ class J3DShape;
  */
 class daRemoteLink_c : public fopAc_ac_c {
 public:
+    void setSemanticMidna(std::optional<dusklight_online::game::SemanticMidnaPose> pose);
     daRemoteLink_c();
 
     cPhs_Step create();
@@ -233,6 +234,14 @@ private:
     J3DModel* initModel(J3DModelData* i_modelData, u32 i_diffFlags);
     void setupHumanKokiriModel();
     void setupWolfModel();
+    void setupSemanticMidna();
+    void drawSemanticMidna();
+    void alignSemanticMidnaForPresentation();
+    void releaseSemanticMidna();
+    void forgetSemanticMidnaMatrices();
+    void updateSemanticMidnaEffects();
+    void stopSemanticMidnaEffects();
+    J3DAnmBase* semanticMidnaAnimation(size_t slot, u16 resource, int kind);
     void setupShadowMidnaModels();
     bool setupMagicArmorBrk();
     void setupEquipmentModels();
@@ -356,6 +365,35 @@ private:
     /* 0x5FC */ bool mOwnedArchiveMounted;
     /* 0x600 */ OwnedArchiveSlot mEquipmentArchives[5];
     OwnedArchiveSlot mPresentedItemArchive;
+    OwnedArchiveSlot mSemanticMidnaArchive{};
+    bool mSemanticMidnaSetupAttempted = false;
+    Mtx mSemanticMidnaRiderAnchor{};
+    bool mSemanticMidnaRiderAnchorValid = false;
+    std::optional<dusklight_online::game::SemanticMidnaPose> mSemanticMidnaPose;
+    std::array<J3DMaterialAnm*, 2> mSemanticMidnaEyes{};
+    J3DModel* mSemanticMidnaDriver = nullptr;
+    J3DModel* mSemanticMidnaBody = nullptr;
+    std::array<J3DModel*, 3> mSemanticMidnaRiderParts{};
+    std::array<J3DModel*, 3> mSemanticMidnaShadowParts{};
+    std::array<mDoExt_invisibleModel, 4> mSemanticMidnaShadowPackets;
+    std::array<bool, 4> mSemanticMidnaShadowPacketReady{};
+    J3DModel* mSemanticMidnaGlow = nullptr;
+    std::array<J3DAnmTevRegKey*, 4> mSemanticMidnaShadowAppearance{};
+    std::array<J3DAnmTextureSRTKey*, 4> mSemanticMidnaShadowMist{};
+    J3DModel* mSemanticMidnaLockDome = nullptr;
+    J3DAnmTextureSRTKey* mSemanticMidnaLockTexture = nullptr;
+    J3DAnmTevRegKey* mSemanticMidnaLockColor = nullptr;
+    struct SemanticMidnaAnimationResource {
+        u16 id = 0;
+        u8* buffer = nullptr;
+        J3DAnmBase* animation = nullptr;
+    };
+    std::array<SemanticMidnaAnimationResource, 5> mSemanticMidnaAnimations{};
+    struct SemanticMidnaBind {
+        u32 target = 0xFFFFFFFF;
+        std::array<u32, 3> emitters{};
+    };
+    std::array<SemanticMidnaBind, 10> mSemanticMidnaBinds{};
     /* 0x920 */ VisualState mVisualState;
     /* 0x924 */ void* mpWarpTexData;
     /* 0x928 */ J3DModel* mpBodyModel;

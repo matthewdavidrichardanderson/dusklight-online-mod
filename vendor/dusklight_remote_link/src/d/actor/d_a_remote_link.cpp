@@ -4249,6 +4249,7 @@ void daRemoteLink_c::calcModels() {
 
 int daRemoteLink_c::Execute() {
     if (isRemoteLinkSceneUnsafe()) {
+        stopSemanticMidnaEffects();
         stopRemoteWaterDrops();
         stopRemoteLanternFlame(false);
         updatePvpAttentionTarget();
@@ -4286,6 +4287,7 @@ int daRemoteLink_c::Execute() {
     }
 
     if (!mRemotePresentationVisible) {
+        stopSemanticMidnaEffects();
         stopRemoteWaterDrops();
         stopRemoteLanternFlame(false);
         if (mRemoteTransformBridgeVisible) {
@@ -4329,6 +4331,7 @@ int daRemoteLink_c::Execute() {
     updatePvpAttentionTarget();
     updatePvpTargetCollision();
     updatePvpMidnaBindEffect();
+    updateSemanticMidnaEffects();
     if (isRemoteLinkInteractionUnsafe()) {
         stopRemoteBombActor(false);
     } else {
@@ -5166,6 +5169,7 @@ void daRemoteLink_c::applyRemoteBodyMatrixInterpolationForPresentation() {
     // semantic/body replacement matrices have reached their render-frame pose.
     updatePvpAttentionTarget();
     applyInterpolatedRemoteAttachments();
+    alignSemanticMidnaForPresentation();
 }
 
 f32 daRemoteLink_c::getRemoteMatrixInterpolationStep() const {
@@ -8045,6 +8049,9 @@ int daRemoteLink_c::Draw() {
     // Keep the original body-box test when nothing can extend beyond it.
     // Include both semantic visuals and matrix-streamed attachment flags.
     const bool hasExtendedEquipment =
+        (mSemanticMidnaPose &&
+         (mSemanticMidnaPose->form != dusklight_online::game::SemanticMidnaPose::Form::Rider ||
+          mSemanticMidnaPose->lockRadius > 0)) ||
         mRemoteBoomerangVisualValid || mRemoteHookshotVisualValid ||
         mRemoteIronBallVisualValid || mRemoteCopyRodVisualValid ||
         mRemoteFishingRodVisualValid || mRemoteSpinnerVisualValid ||
@@ -8101,6 +8108,7 @@ int daRemoteLink_c::Draw() {
         mRemoteMidnaShadowForm && mVisualState.form != FORM_WOLF;
 
     drawModel(mpBodyModel);
+    drawSemanticMidna();
     if (mRemoteMidnaShadowForm && mVisualState.form == FORM_WOLF) {
         drawShadowMidnaModels();
     } else if (mVisualState.form == FORM_WOLF) {
@@ -8265,6 +8273,7 @@ int daRemoteLink_c::Delete() {
     stopRemoteLanternFlame(true);
     stopRemoteBombActor(false);
     stopRemoteActiveSounds();
+    releaseSemanticMidna();
     for (u32 i = 0; i < ARRAY_SIZE(mBlendBckCache); ++i) {
         releaseBckCacheEntry(mBlendBckCache[i]);
     }

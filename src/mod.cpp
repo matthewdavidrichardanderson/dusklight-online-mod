@@ -6,6 +6,7 @@
 #include "mods/svc/hook.h"
 #include "mods/svc/hook.hpp"
 #include "mods/svc/host.h"
+#include "mods/svc/interp.h"
 #include "mods/svc/item.h"
 #include "mods/svc/log.h"
 #include "mods/svc/resource.h"
@@ -26,6 +27,7 @@ IMPORT_SERVICE_VERSION(HostService, svc_host, 0);
 IMPORT_SERVICE(ResourceService, svc_resource);
 IMPORT_SERVICE(SaveService, svc_save);
 IMPORT_SERVICE(HookService, svc_hook);
+IMPORT_SERVICE(InterpService, svc_interp);
 IMPORT_SERVICE(ConfigService, svc_config);
 IMPORT_SERVICE(UiService, svc_ui);
 IMPORT_SERVICE(TextureService, svc_texture);

@@ -113,6 +113,12 @@ struct UdpPoseAckPacket {
 
 static_assert(sizeof(UdpRelayHeader) == 58);
 
+bool valid_midna_sample(const UdpRelayHeader& header) {
+    return header.sequence != 0 && header.chunkIndex == 0 && header.chunkCount == 1 &&
+           header.payloadSize != 0 && header.payloadSize == header.compressedSize &&
+           header.uncompressedSize != 0 && header.uncompressedSize <= 4096;
+}
+
 const std::set<std::string> kGameplayRouteTypes = {
     "event_bit",
     "tbox_bit",
@@ -942,7 +948,8 @@ private:
             const auto peerIt = mClients.find(peerId);
             if (peerIt != mClients.end()) {
                 peers.push_back({{"client_id", peerIt->second.id}, {"name", peerIt->second.name},
-                    {"want_puppet", peerIt->second.wantsPuppet}, {"stage", peerIt->second.stage}});
+                    {"want_puppet", peerIt->second.wantsPuppet},
+                    {"want_midna", peerIt->second.wantsMidna}, {"stage", peerIt->second.stage}});
             }
         }
 
@@ -972,6 +979,7 @@ private:
             {"type", "peer_joined"},
             {"client_id", client.id},
             {"want_puppet", client.wantsPuppet},
+            {"want_midna", client.wantsMidna},
             {"name", client.name},
             {"semantic_visuals_ready", roomIt->second.semanticVisualsReady},
             {"snapshot_deltas_ready", roomIt->second.snapshotDeltasReady},
@@ -1140,6 +1148,7 @@ private:
                  header.payloadSize <= 21 || header.payloadSize > 421 ||
                  header.compressedSize != header.payloadSize ||
                  header.uncompressedSize != header.payloadSize)) continue;
+            if (header.type == kUdpPacketTypeMidnaMsgpack && !valid_midna_sample(header)) continue;
 
             const auto now = SteadyClock::now();
             if (now - sender.udpRateWindowStarted >= std::chrono::seconds(1)) {
@@ -1244,7 +1253,8 @@ private:
             if (header.version != 1 || header.headerSize != sizeof(header) ||
                 payload.size() != sizeof(header) + header.payloadSize || udp_sender_id(header) != senderId) return;
             const bool pose = header.type == kUdpPacketTypePoseJson || header.type == kUdpPacketTypePoseMsgpack ||
-                header.type == kUdpPacketTypeSemanticPoseMsgpack;
+                header.type == kUdpPacketTypeSemanticPoseMsgpack ||
+                header.type == kUdpPacketTypeMidnaMsgpack;
             if (!pose && header.type != kUdpPacketTypeRemoteObject &&
                 header.type != kUdpPacketTypePoseAck &&
                 header.type != kUdpPacketTypeVoiceOpus) return;
@@ -1256,6 +1266,8 @@ private:
             if (pose && (!target.wantsPuppet ||
                 (!sender.stage.empty() && !target.stage.empty() && sender.stage != target.stage))) return;
             if (header.type == kUdpPacketTypeSemanticPoseMsgpack && !target.supportsSemanticVisuals) return;
+            if (header.type == kUdpPacketTypeMidnaMsgpack &&
+                (!target.wantsMidna || !valid_midna_sample(header))) return;
             if (header.type == kUdpPacketTypePoseAck) {
                 if (header.payloadSize != sizeof(UdpPoseAckPacket)) return;
                 UdpPoseAckPacket ack{}; std::memcpy(&ack, payload.data() + sizeof(header), sizeof(ack));

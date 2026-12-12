@@ -5,6 +5,8 @@
 #include <cstddef>
 #include <cstdint>
 
+class daAlink_c;
+
 namespace dusklight_online::game {
 
 enum class LocalPoseMatrixScope : uint8_t {
@@ -20,10 +22,11 @@ struct LocalPoseDiagnostics {
 };
 
 bool build_local_pose(uint32_t sequence, bool manualSyncReady,
-                      bool matrixStreamingEnabled,
+                      bool matrixStreamingEnabled, bool sendMidna,
                       nlohmann::json& poseMessage,
                       LocalPoseDiagnostics* diagnostics = nullptr);
 bool matrix_streaming_enabled();
+void capture_semantic_midna(nlohmann::json& state, daAlink_c& link);
 void reset_local_pose_state();
 
 }  // namespace dusklight_online::game

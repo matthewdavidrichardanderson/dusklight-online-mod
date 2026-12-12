@@ -5,7 +5,6 @@
 #include "dusklight_online/net/pose_ack_history.hpp"
 #include "dusklight_online/net/transport.hpp"
 #include "dusklight_online/net/udp_connection.hpp"
-#include "dusk/multiplayer/multiplayer.hpp"
 
 #if defined(_WIN32)
     #ifndef NOMINMAX
@@ -41,6 +40,7 @@
 #include <cstring>
 #include <limits>
 #include <mutex>
+#include <set>
 #include <thread>
 #include <utility>
 #include <vector>
@@ -227,6 +227,7 @@ struct Transport::Impl {
     Status status;
     bool preferredSaveRecovery = true;
     VisualSendStats lastVisualSend;
+    Transport::MidnaSendStats lastMidnaSend;
     socket_t socket = kInvalidSocket;
     UdpConnection connections;
     std::unique_ptr<RoomChannel> cloudChannel;
@@ -263,6 +264,8 @@ struct Transport::Impl {
     std::deque<std::string> cloudDepartedOrder;
     bool meshEnabled = false;
     std::map<std::string, bool> meshPuppets;
+    std::set<std::string> peerMidnaReceivers;
+    bool directMidnaRequested = false;
     std::map<std::string, bool> meshRoutes;
     std::map<std::string, socket_t> meshLinks;
     std::map<std::string, std::string> meshRx;
@@ -622,6 +625,8 @@ struct Transport::Impl {
         cloudDepartedPeers.clear();
         cloudDepartedOrder.clear();
         meshEnabled = false; meshPuppets.clear();
+        peerMidnaReceivers.clear();
+        directMidnaRequested = false;
         meshRoutes.clear(); meshLinks.clear(); meshRx.clear();
         cloudLinkStarted.clear();
         cloudNewcomers.clear();
@@ -773,6 +778,7 @@ struct Transport::Impl {
         }
         close_reliable(it->second.socket);
         directPeers.erase(it);
+        publish_direct_midna_demand();
         peerNames.erase(peerId);
         forget_pose_ack_history(peerId);
         peerStages.erase(peerId);
@@ -886,6 +892,33 @@ struct Transport::Impl {
         status.welcomed = status.welcomed || peer.welcomed;
         status.semanticVisualsReady = status.welcomed && direct_semantic_visuals_ready();
         status.snapshotDeltasReady = status.welcomed && direct_snapshot_deltas_ready();
+    }
+
+    bool direct_midna_demand(std::string_view excluded = {}) const {
+        return (wantPuppet && wantMidna && excluded != "direct") ||
+            std::any_of(directPeers.begin(), directPeers.end(), [&](const auto& item) {
+                const auto& [id, peer] = item;
+                return id != excluded && peer.welcomed && !peer.kickPending &&
+                       peer.wantPuppet && peer.wantMidna;
+            });
+    }
+
+    void publish_direct_midna_demand() {
+        for (auto& [id, peer] : directPeers) {
+            if (peer.welcomed && !peer.kickPending) {
+                queue_peer(peer, {{"type", "midna_preference"},
+                                  {"want_midna", direct_midna_demand(id)}});
+            }
+        }
+    }
+
+    void set_room_midna_preference(const std::string& id, const json& message) {
+        if (!peerNames.contains(id) || !message.contains("want_midna")) return;
+        if (message.value("want_midna", false) && message.value("want_puppet", true)) {
+            peerMidnaReceivers.insert(id);
+        } else {
+            peerMidnaReceivers.erase(id);
+        }
     }
 
     void send_hello() {
@@ -1208,7 +1241,7 @@ struct Transport::Impl {
         for (auto& [id, peer] : directPeers) {
             if (id == excluded || !peer.welcomed || peer.kickPending ||
                 !peer.udpAddressKnown ||
-                !peer.wantPuppet || (type == udp::PacketType::MidnaMsgpack && !peer.wantMidna) ||
+                !peer.wantPuppet ||
                 (type == udp::PacketType::SemanticPoseMsgpack &&
                  !peer.supportsSemanticVisuals) ||
                 !stages_match(message, id, senderId)) {
@@ -1301,6 +1334,27 @@ struct Transport::Impl {
         return sentAny || directPeers.empty();
     }
 
+    bool send_midna_to_direct_peers(const json& message, std::string_view senderId,
+                                     Transport::MidnaSendStats* stats = nullptr) {
+        const auto datagrams = udp::encode_message(message, senderId, udp::PacketType::MidnaMsgpack);
+        if (datagrams.empty()) return false;
+        const auto& datagram = datagrams.front(); // Midna samples are always one datagram.
+        if (stats != nullptr) stats->sampleBytes = datagram.bytes.size();
+        bool sent = false;
+        for (const auto& [id, peer] : directPeers) {
+            if (id == senderId || !peer.welcomed || peer.kickPending || !peer.udpAddressKnown ||
+                !peer.wantPuppet || !peer.wantMidna || !stages_match(message, id, senderId)) continue;
+            if (stats != nullptr) ++stats->destinations;
+            if (!send_udp_datagram(peer.udpAddress, datagram)) continue;
+            sent = true;
+            if (stats != nullptr) {
+                ++stats->queuedDatagrams;
+                stats->queuedBytes += datagram.bytes.size();
+            }
+        }
+        return sent;
+    }
+
     bool send_voice_to_direct_peers(std::span<const uint8_t> opus,
                                    uint32_t sequence, const udp::VoicePosition& position,
                                    std::string_view senderId,
@@ -1345,8 +1399,24 @@ struct Transport::Impl {
         }
 
         if (decoded.kind == udp::DecodeKind::Message) {
-            if (decoded.type == udp::PacketType::MidnaMsgpack) return;
             json routed = std::move(decoded.message);
+            if (decoded.type == udp::PacketType::MidnaMsgpack) {
+                udpDecoder.commit_message(decoded.messageToken);
+                if (!routed.is_object() || !routed.contains("type") || routed["type"] != "semantic_midna" ||
+                    !routed.contains("stage") || !routed["stage"].is_string() ||
+                    routed["stage"].get_ref<const std::string&>().empty()) return;
+                if (status.mode == Mode::DirectHost) send_midna_to_direct_peers(routed, decoded.senderId);
+                if (wantPuppet && wantMidna) {
+                    Event event;
+                    event.kind = EventKind::UdpMessage;
+                    event.peerId = decoded.senderId;
+                    event.message = std::move(routed);
+                    event.udpType = decoded.type;
+                    event.udpSequence = decoded.sequence;
+                    push_event(std::move(event));
+                }
+                return;
+            }
             if (decoded.senderId != "direct") {
                 routed["client_id"] = decoded.senderId;
             }
@@ -1394,8 +1464,7 @@ struct Transport::Impl {
             }
             udpDecoder.commit_message(decoded.messageToken);
             if (decoded.type == udp::PacketType::PoseMsgpack ||
-                decoded.type == udp::PacketType::SemanticPoseMsgpack ||
-                decoded.type == udp::PacketType::MidnaMsgpack) {
+                decoded.type == udp::PacketType::SemanticPoseMsgpack) {
                 send_udp_datagram(from, udp::encode_ack(local_udp_sender_id(), decoded.senderId,
                                                         decoded.type, decoded.sequence,
                                                         decoded.stressFlags));
@@ -1468,7 +1537,8 @@ struct Transport::Impl {
                 if (!peerNames.contains(peerId)) continue;
                 const std::span<const uint8_t> wire(packet.data(), static_cast<size_t>(size));
                 const auto info = udp::inspect_datagram(wire);
-                if (!info || info->senderId != peerId || info->type == udp::PacketType::MidnaMsgpack ||
+                if (!info || info->senderId != peerId ||
+                    (info->type == udp::PacketType::MidnaMsgpack && (!wantPuppet || !wantMidna)) ||
                     info->type == udp::PacketType::RelayRegister) continue;
                 if (!wantPuppet && (info->type == udp::PacketType::PoseJson || info->type == udp::PacketType::PoseMsgpack ||
                     info->type == udp::PacketType::SemanticPoseMsgpack)) continue;
@@ -1493,8 +1563,9 @@ struct Transport::Impl {
                 packet.data(), static_cast<size_t>(count));
             const std::optional<udp::DatagramInfo> info = udp::inspect_datagram(wire);
             if (!info.has_value()) continue;
-            if (!dusk::multiplayer::kRemoteMidnaStreamingEnabled &&
-                info->type == udp::PacketType::MidnaMsgpack) {
+            if (info->type == udp::PacketType::MidnaMsgpack &&
+                (status.mode == Mode::DirectHost ? !direct_midna_demand(info->senderId) :
+                                                   (!wantPuppet || !wantMidna))) {
                 continue;
             }
 
@@ -1570,11 +1641,12 @@ struct Transport::Impl {
             sender.authNonce.clear();
             sender.name = input.value("name", sender.name);
             sender.wantPuppet = input.value("want_puppet", sender.wantPuppet);
-            sender.wantMidna = false;
+            sender.wantMidna = input.value("want_midna", false);
             sender.supportsSemanticVisuals = has_semantic_visual_capability(input);
             sender.supportsSnapshotDeltas = has_snapshot_delta_capability(input);
             peerNames[sender.id] = sender.name;
             welcome_direct_peer(sender);
+            publish_direct_midna_demand();
             const json joined = {
                 {"type", "peer_joined"}, {"client_id", sender.id}, {"name", sender.name},
                 {"semantic_visuals_ready", status.semanticVisualsReady},
@@ -1607,7 +1679,8 @@ struct Transport::Impl {
         }
         if (type == "puppet_preference") {
             sender.wantPuppet = routed.value("want_puppet", sender.wantPuppet);
-            sender.wantMidna = false;
+            sender.wantMidna = routed.value("want_midna", false);
+            publish_direct_midna_demand();
             return;
         }
         // Direct guests cannot inject host-controlled voice settings into the
@@ -2049,6 +2122,7 @@ struct Transport::Impl {
                 const std::string id = peer.value("client_id", "");
                 if (!id.empty()) {
                     peerNames[id] = peer.value("name", id);
+                    if (is_room_mode(status.mode)) set_room_midna_preference(id, peer);
                     if (meshEnabled) {
                         admit_mesh(id);
                         meshPuppets[id] = peer.value("want_puppet", true);
@@ -2097,6 +2171,7 @@ struct Transport::Impl {
                 if (status.mode == Mode::CloudRoom && !alreadyKnown)
                     cloudNewcomers[id] = std::chrono::steady_clock::now();
                 peerNames[id] = message.value("name", id);
+                if (is_room_mode(status.mode)) set_room_midna_preference(id, message);
                 if (meshEnabled) {
                     admit_mesh(id);
                     meshPuppets[id] = message.value("want_puppet", true);
@@ -2141,6 +2216,7 @@ struct Transport::Impl {
                 futureGameplay.erase(it);
             }
             meshPuppets.erase(id);
+            peerMidnaReceivers.erase(id);
             forget_pose_ack_history(id);
             peerStages.erase(id);
             peerPoseStages.erase(id);
@@ -2306,6 +2382,10 @@ struct Transport::Impl {
         } else {
             if (meshEnabled && type == "puppet_preference")
                 meshPuppets[message.value("client_id", "")] = message.value("want_puppet", true);
+            if (is_room_mode(status.mode) && type == "puppet_preference")
+                set_room_midna_preference(message.value("client_id", ""), message);
+            if (status.mode == Mode::DirectJoin && type == "midna_preference")
+                directMidnaRequested = message.value("want_midna", false);
             if (type == "presence" || type == "progression_state") {
                 const std::string id = message.value("client_id", "direct");
                 peerStages[id] = {message.value("stage", ""), 0};
@@ -2680,7 +2760,7 @@ bool Transport::start_direct_host(const DirectHostConfig& config, std::string* e
     impl_->sessionId = config.sessionId;
     impl_->sessionKey = config.sessionKey;
     impl_->wantPuppet = config.wantPuppet;
-    impl_->wantMidna = false;
+    impl_->wantMidna = config.wantMidna;
     impl_->supportsSnapshotDeltas = config.supportsSnapshotDeltas;
     impl_->automaticReconnect = true;
     if (!impl_->begin_host()) {
@@ -2720,7 +2800,7 @@ bool Transport::start_direct_join(const DirectJoinConfig& config, std::string* e
     impl_->sessionId = config.sessionId;
     impl_->sessionKey = config.sessionKey;
     impl_->wantPuppet = config.wantPuppet;
-    impl_->wantMidna = false;
+    impl_->wantMidna = config.wantMidna;
     impl_->supportsSnapshotDeltas = config.supportsSnapshotDeltas;
     impl_->automaticReconnect = true;
     if (!impl_->begin_connect() && impl_->status.state == State::Disconnected) {
@@ -2768,7 +2848,7 @@ bool Transport::start_relay(const RelayConfig& config, std::string* error) {
     impl_->relayCreateRoom = config.createRoom;
     impl_->relayMayRecreateRoom = false;
     impl_->wantPuppet = config.wantPuppet;
-    impl_->wantMidna = false;
+    impl_->wantMidna = config.wantMidna;
     impl_->supportsSnapshotDeltas = config.supportsSnapshotDeltas;
     impl_->automaticReconnect = true;
     if (!impl_->begin_connect() && impl_->status.state == State::Disconnected) {
@@ -2814,6 +2894,7 @@ bool Transport::start_cloud_room(const CloudRoomConfig& config,
     impl_->wantPuppet = config.wantPuppet;
     impl_->supportsSnapshotDeltas = config.supportsSnapshotDeltas;
     impl_->cloudUrl = cloud_room_url(server, config.room);
+    impl_->wantMidna = config.wantMidna;
     impl_->cloudStunHost = config.stunHost;
     impl_->cloudStunPort = config.stunPort;
     impl_->cloudChannel = std::move(channel);
@@ -2919,11 +3000,43 @@ bool Transport::send_test_visual_as(const nlohmann::json& message,
 
 bool Transport::send_visual(const nlohmann::json& message, udp::PacketType type) {
     if (!impl_->status.enabled || !impl_->status.welcomed || !message.is_object() ||
-        type == udp::PacketType::MidnaMsgpack ||
         (type != udp::PacketType::PoseJson && type != udp::PacketType::PoseMsgpack &&
          type != udp::PacketType::SemanticPoseMsgpack &&
          type != udp::PacketType::MidnaMsgpack)) {
         return false;
+    }
+    if (type == udp::PacketType::MidnaMsgpack) {
+        auto& stats = impl_->lastMidnaSend;
+        stats = {};
+        if (!has_midna_receivers()) return false;
+        const std::string sender = impl_->local_udp_sender_id();
+        if (impl_->status.mode == Mode::DirectHost) {
+            return impl_->send_midna_to_direct_peers(message, sender, &stats);
+        }
+        std::vector<std::string> recipients;
+        if (impl_->meshEnabled) {
+            for (const auto& id : impl_->peerMidnaReceivers) {
+                if (impl_->stages_match(message, id, sender)) recipients.push_back(id);
+            }
+            if (recipients.empty()) return false;
+        }
+        const auto datagrams = udp::encode_message(message, sender, type);
+        if (datagrams.empty()) return false;
+        const auto& datagram = datagrams.front();
+        stats.sampleBytes = datagram.bytes.size();
+        if (!impl_->meshEnabled) {
+            if (!impl_->udpRemoteAddressKnown) return false;
+            stats.destinations = 1;
+            if (!impl_->enqueue_udp_tx_datagrams(impl_->udpRemoteAddress, datagrams, sender, "", type)) {
+                return false;
+            }
+            stats.queuedDatagrams = 1;
+            stats.queuedBytes = stats.sampleBytes;
+            return true;
+        }
+        stats.destinations = static_cast<uint32_t>(recipients.size());
+        return impl_->connections.mesh_send_many(recipients, datagram.bytes,
+            &stats.queuedDatagrams, &stats.queuedBytes);
     }
     impl_->lastVisualSend = {};
     impl_->lastVisualSend.type = type;
@@ -3074,6 +3187,10 @@ VisualSendStats Transport::last_visual_send_stats() const {
     return impl_->lastVisualSend;
 }
 
+Transport::MidnaSendStats Transport::last_midna_send_stats() const {
+    return impl_->lastMidnaSend;
+}
+
 const std::map<std::string, std::string>& Transport::peers() const {
     return impl_->peerNames;
 }
@@ -3184,12 +3301,24 @@ bool Transport::publish_save_recovery_setting(bool enabled) {
 }
 
 bool Transport::publish_visual_preferences(bool wantPuppet, bool wantMidna) {
-    (void)wantMidna;
     impl_->wantPuppet = wantPuppet;
-    impl_->wantMidna = false;
-    return send({{"type", "puppet_preference"},
-                 {"want_puppet", wantPuppet},
-                 {"want_midna", false}});
+    impl_->wantMidna = wantMidna;
+    const json preference{{"type", "puppet_preference"},
+                          {"want_puppet", wantPuppet}, {"want_midna", wantMidna}};
+    if (impl_->status.mode == Mode::DirectHost) {
+        impl_->publish_direct_midna_demand();
+        return true;
+    }
+    // Relay metadata drives its own filter, including the fallback route for
+    // mesh traffic. Relay broadcasts this reliably to the other senders.
+    if (impl_->status.mode == Mode::Relay) return impl_->queue_primary(preference);
+    return send(preference);
+}
+
+bool Transport::has_midna_receivers() const {
+    if (impl_->status.mode == Mode::DirectHost) return impl_->direct_midna_demand("direct");
+    if (impl_->status.mode == Mode::DirectJoin) return impl_->directMidnaRequested;
+    return !impl_->peerMidnaReceivers.empty();
 }
 
 bool Transport::kick_peer(const std::string& peerId, std::string* error) {

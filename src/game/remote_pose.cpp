@@ -1,4 +1,5 @@
 #include "dusklight_online/game/remote_pose.hpp"
+#include "game/semantic_midna_codec.hpp"
 
 #include <nlohmann/json.hpp>
 
@@ -907,6 +908,14 @@ bool decode_peer_pose(const json& message, const std::string& peerId,
         pose.midnaHandDraw = false;
         pose.midnaHairDraw = false;
         pose.midnaShadowForm = false;
+        pose.semanticMidna.reset();
+        if (!pose.isTransforming && pose.visualMode == PeerPoseSnapshot::VisualMode::SemanticGameplay) {
+            pose.semanticMidna = decode_semantic_midna(state);
+            if (pose.semanticMidna && !pose.isWolf &&
+                pose.semanticMidna->form != SemanticMidnaPose::Form::Shadow) {
+                pose.semanticMidna.reset();
+            }
+        }
         pose.heavyBoots = state.value("heavy_boots", false);
         pose.zoraMaskDraw = state.value("zora_mask_draw", pose.clothesVariant == 2);
         pose.magicArmorPowered = state.value("magic_armor_powered", true);
@@ -1327,13 +1336,6 @@ bool enforce_semantic_pose_invariants(PeerPoseSnapshot& pose, std::string& error
     pose.linkMatricesFresh = false;
     error.clear();
     return true;
-}
-
-bool merge_midna_pose(const json& message, PeerPoseSnapshot& pose, std::string& error) {
-    (void)message;
-    (void)pose;
-    error.clear();
-    return false;
 }
 
 bool expand_remote_pose_delta(json& message, const std::string& peerId,

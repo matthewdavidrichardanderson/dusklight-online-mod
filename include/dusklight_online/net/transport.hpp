@@ -96,6 +96,7 @@ struct RelayConfig {
 };
 
 struct CloudRoomConfig {
+    bool wantMidna = false;
     std::string name = "Player";
     std::string room = "Lobby";
     std::string lobbyCode;
@@ -255,6 +256,13 @@ public:
 
     [[nodiscard]] Status status() const;
     [[nodiscard]] VisualSendStats last_visual_send_stats() const;
+    struct MidnaSendStats {
+        size_t sampleBytes = 0;
+        uint32_t destinations = 0;
+        uint32_t queuedDatagrams = 0;
+        uint64_t queuedBytes = 0;
+    };
+    [[nodiscard]] MidnaSendStats last_midna_send_stats() const;
     [[nodiscard]] const std::map<std::string, std::string>& peers() const;
     [[nodiscard]] bool reliable_peer_ready(std::string_view peerId) const;
     [[nodiscard]] std::optional<uint32_t> direct_peer_rtt_ms(std::string_view peerId) const;
@@ -271,6 +279,7 @@ public:
     // Sent over the reliable peer path so room services never handle this option.
     bool publish_save_recovery_setting(bool enabled);
     bool publish_visual_preferences(bool wantPuppet, bool wantMidna);
+    bool has_midna_receivers() const;
     // Removes one guest from the lobby. Direct hosts enforce this locally;
     // relay lobby owners request an owner-validated removal from the relay.
     bool kick_peer(const std::string& peerId, std::string* error = nullptr);
