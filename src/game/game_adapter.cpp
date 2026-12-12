@@ -4669,8 +4669,9 @@ ApplyResult GameAdapter::consume_udp(const net::Event& event) {
             const float dz = pose.z - previous->z;
             if (pose.stage != previous->stage || pose.room != previous->room ||
                 pose.layer != previous->layer || dx * dx + dy * dy + dz * dz > 600.0f * 600.0f) {
+                // Keep the last pose in-stage: a missing pose destroys the puppet actor.
                 posePlayback_.erase(event.peerId);
-                presentedPoses_.erase(event.peerId);
+                if (pose.stage != previous->stage) presentedPoses_.erase(event.peerId);
             }
         }
         if (visual_wire_trace_enabled()) {
