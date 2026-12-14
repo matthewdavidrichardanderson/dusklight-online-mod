@@ -3515,12 +3515,13 @@ int daRemoteLink_c::CreateHeap() {
                             dRes_ID_ALINK_BMD_WL_CHANGE_e)), 0);
     enableRemoteTransformModelDepthTest(mpTransformBridgeModel);
 
-    // This is TP's animated metamorphosis shell. It is attached to joint four
-    // and driven by the same transform frame as the body; the surrounding
-    // particles are submitted separately below.
-    mpTransformEffectModel = initModel(
-        loadAramBmd(dRes_ID_ALANM_BMD_AL_WF_e, 0x6000), 0);
-    enableRemoteTransformModelDepthTest(mpTransformEffectModel);
+    // Vanilla equips AL_WF only on the human side of either transformation.
+    // Joint 4 on the wolf skeleton would put the shell on the wolf's neck.
+    if (mVisualState.form != FORM_WOLF) {
+        mpTransformEffectModel = initModel(
+            loadAramBmd(dRes_ID_ALANM_BMD_AL_WF_e, 0x6000), 0);
+        enableRemoteTransformModelDepthTest(mpTransformEffectModel);
+    }
 
     setupMotionAnimation();
     if (mpMotionBck == NULL) {

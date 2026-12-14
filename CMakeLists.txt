@@ -136,6 +136,9 @@ set(DUSKLIGHT_REMOTE_LINK_SOURCE_ROOT
 # silently change Remote Link behavior or packaged resources.
 function(dusklight_remote_link_require_sha256 relative_path expected_sha256)
     set(source_path "${DUSKLIGHT_REMOTE_LINK_SOURCE_ROOT}/${relative_path}")
+    # file(READ) inputs need explicit tracking so incremental builds refresh
+    # the generated actor implementation and recheck the pinned hashes.
+    set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${source_path}")
     if (NOT EXISTS "${source_path}")
         message(FATAL_ERROR "Pinned Remote Link source file is missing: ${relative_path}")
     endif ()
@@ -158,7 +161,7 @@ endfunction()
 
 dusklight_remote_link_require_sha256(
     "src/d/actor/d_a_remote_link.cpp"
-    "0cacc5aedde92e9b355137a0cc098399880cf9c31cca69071e9eff1d5e0b3bbb")
+    "ebfea95a263e92c6b1c7b4350e81f22d5e049ad20d11b42dca7076d8ed54ae24")
 dusklight_remote_link_require_sha256(
     "include/d/actor/d_a_remote_link.h"
     "829700617f27d62f7bee2c657caad75ef99ef193783e888ec4c0f956638dd1c1")
