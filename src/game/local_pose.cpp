@@ -21,6 +21,7 @@
 #include "JSystem/J3DGraphAnimator/J3DMtxBuffer.h"
 #include "d/actor/d_a_alink.h"
 #include "d/actor/d_a_arrow.h"
+#include "d/actor/d_a_boomerang.h"
 #include "d/actor/d_a_itembase.h"
 #include "d/actor/d_a_mg_rod.h"
 #include "d/actor/d_a_spinner.h"
@@ -969,9 +970,40 @@ bool build_local_pose(uint32_t sequence, bool manualSyncReady,
     if (semanticGameplay && presentedItem != dItemNo_NONE_e) {
         state["presented_item"] = int(presentedItem);
     }
+    // Match setCutTurnEffect's start frame and variant on the owning player.
+    if (semanticGameplay && !wolf) {
+        using dusk::multiplayer::SpinEffect;
+        auto effect = SpinEffect::None;
+        bool left = false;
+        if (link->mProcID == daAlink_c::PROC_HORSE_CUT_TURN) {
+            effect = SpinEffect::Horse;
+        } else if ((link->mProcID == daAlink_c::PROC_CUT_TURN ||
+                    link->mProcID == daAlink_c::PROC_BOARD_CUT_TURN) &&
+                   underFrame0 >= link->mProcVar1.field_0x300a) {
+            left = link->mProcVar4.field_0x3010 == 0;
+            const bool large = link->getCutType() == daPy_py_c::CUT_TYPE_LARGE_TURN_LEFT ||
+                               link->getCutType() == daPy_py_c::CUT_TYPE_LARGE_TURN_RIGHT;
+            if (link->checkNoResetFlg0(daPy_py_c::FLG0_WATER_IN_MOVE)) {
+                if (daPy_py_c::checkZoraWearFlg() && !link->checkNoResetFlg2(daPy_py_c::FLG2_UNK_80000))
+                    effect = large ? SpinEffect::LargeWater : SpinEffect::Water;
+            } else if (large) {
+                effect = SpinEffect::Large;
+            } else {
+                effect = link->checkNoResetFlg3(daPy_py_c::FLG3_UNK_100000) ?
+                    SpinEffect::Light : SpinEffect::Normal;
+            }
+        }
+        if (effect != SpinEffect::None) state["spin_fx"] = {int(effect), left};
+    }
     if (semanticGameplay && boomerangVisualValid) {
         json boomerang = {{"link_anchored", boomerangLinkAnchored}};
         if (!boomerangLinkAnchored) {
+            const auto* flight = static_cast<const daBoomerang_c*>(itemActor);
+            if (flight->m_windBtk) {
+                const auto& a = flight->shape_angle;
+                boomerang["wind"] = {a.x, a.y, a.z, flight->m_shippuFrame,
+                                     flight->m_windBtk->getFrame()};
+            }
             MtxP boomerangMatrix = itemActorModel->getBaseTRMtx();
             csXyz boomerangAngle;
             mDoMtx_MtxToRot(boomerangMatrix, &boomerangAngle);

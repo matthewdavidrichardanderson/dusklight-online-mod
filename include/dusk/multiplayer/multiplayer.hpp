@@ -112,7 +112,17 @@ enum RemoteAudioSourceKind : uint8_t {
     REMOTE_AUDIO_SOURCE_LINK_HIT_ITEM = 7,
 };
 
+enum class SpinEffect { None, Normal, Light, Large, Water, LargeWater, Horse };
+
+struct BoomerangWind {
+    std::int16_t x = 0, y = 0, z = 0;
+    float frame = 0, textureFrame = 0;
+};
+
 struct PeerPoseSnapshot {
+    SpinEffect spinEffect = SpinEffect::None;
+    bool spinLeft = false;
+    std::optional<BoomerangWind> boomerangWind;
     bool valid = false;
     // Receiver-only clock; never serialized or used for network acknowledgement.
     uint32_t presentationSequence = 0;

@@ -997,6 +997,20 @@ bool decode_peer_pose(const json& message, const std::string& peerId,
         pose.itemDraw = state.value("item_draw", false);
         pose.kanteraDraw = state.value("kantera_draw", false);
         pose.itemActorKind = state.value("item_actor_kind", 0);
+        using dusk::multiplayer::SpinEffect;
+        pose.spinEffect = SpinEffect::None;
+        pose.spinLeft = false;
+        if (state.contains("spin_fx")) {
+            const auto& fx = state.at("spin_fx");
+            if (!fx.is_array() || fx.size() != 2 || !fx[0].is_number_integer() ||
+                fx[0] < 1 || fx[0] > int(SpinEffect::Horse) || !fx[1].is_boolean()) {
+                error = "invalid spin effect";
+                return false;
+            }
+            pose.spinEffect = static_cast<SpinEffect>(fx[0].get<int>());
+            pose.spinLeft = fx[1].get<bool>();
+        }
+        pose.boomerangWind.reset();
         pose.boomerangVisualValid = false;
         if (state.contains("boomerang_visual")) {
             const json& boomerang = state.at("boomerang_visual");
@@ -1006,6 +1020,24 @@ bool decode_peer_pose(const json& message, const std::string& peerId,
             }
             pose.boomerangLinkAnchored = boomerang.value("link_anchored", false);
             if (!pose.boomerangLinkAnchored) {
+                if (boomerang.contains("wind")) {
+                    const auto& wind = boomerang.at("wind");
+                    if (!wind.is_array() || wind.size() != 5) {
+                        error = "invalid boomerang wind";
+                        return false;
+                    }
+                    for (size_t i = 0; i < wind.size(); ++i) {
+                        if (!wind[i].is_number() || !std::isfinite(wind[i].get<float>()) ||
+                            (i < 3 && !wind[i].is_number_integer()) ||
+                            wind[i] < (i < 3 ? -32768 : 0) || wind[i] > 32767) {
+                            error = "invalid boomerang wind sample";
+                            return false;
+                        }
+                    }
+                    pose.boomerangWind = dusk::multiplayer::BoomerangWind{
+                        wind[0].get<int16_t>(), wind[1].get<int16_t>(), wind[2].get<int16_t>(),
+                        wind[3].get<float>(), wind[4].get<float>()};
+                }
                 const json pos = boomerang.value("pos", json::array());
                 const json angle = boomerang.value("angle", json::array());
                 if (pos.size() != 3 || angle.size() != 3) {

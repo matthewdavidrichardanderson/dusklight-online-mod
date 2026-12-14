@@ -25,6 +25,7 @@ public:
             cursor_ = tick - delay_;
             started_ = true;
             lateTicks_ = stableTicks_ = excessTicks_ = 0;
+            pairWindow_ = latePairs_ = 0;
         }
         pending_.emplace_back(tick, std::move(pose));
         while (pending_.size() > capacity) pending_.pop_front();
@@ -47,6 +48,20 @@ public:
         } else {
             excessTicks_ = 0;
         }
+        // A latency step can consume the buffer without changing delay_.
+        // Repeated one-tick holes then arrive as pairs, so draining both
+        // samples would continually freeze and jump detached effects. Keep
+        // the second sample queued once this recurs three times in 1.5 s.
+        if (pairWindow_ && --pairWindow_ == 0) latePairs_ = 0;
+        if (adaptive_ && latest_ && latest_->first == cursor_ - 2 &&
+            pending_.size() == 2 && pending_.front().first == cursor_ - 1 &&
+            pending_.back().first == cursor_) {
+            if (!pairWindow_) pairWindow_ = 45;
+            if (++latePairs_ == 3) {
+                --cursor_;
+                pairWindow_ = latePairs_ = 0;
+            }
+        }
         std::optional<Pose> result;
         while (!pending_.empty() && pending_.front().first <= cursor_) {
             previous_ = std::move(latest_);
@@ -65,7 +80,8 @@ public:
         // Sustained lateness increases headroom one tick at a time. A lone
         // delayed packet must not force every subsequent pose to wait longer.
         lateTicks_ = ahead > 1 ? lateTicks_ + 1 : 0;
-        stableTicks_ = ahead == 0 ? stableTicks_ + 1 : 0;
+        // An empty queue means even a single late packet would starve us.
+        stableTicks_ = ahead == 0 && !pending_.empty() ? stableTicks_ + 1 : 0;
         if (adaptive_ && lateTicks_ >= 3 && delay_ < 3) {
             ++delay_; lateTicks_ = stableTicks_ = 0;
         } else {
@@ -85,6 +101,7 @@ private:
     int64_t cursor_ = 0, delay_ = 1;
     bool adaptive_ = true;
     uint32_t lateTicks_ = 0, stableTicks_ = 0, excessTicks_ = 0;
+    uint32_t pairWindow_ = 0, latePairs_ = 0;
     std::deque<std::pair<int64_t, Pose>> pending_;
     std::optional<std::pair<int64_t, Pose>> previous_, latest_;
 };

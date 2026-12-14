@@ -87,7 +87,9 @@ public:
                                       const cXyz& i_subTop, const csXyz& i_subTopAngle,
                                       s16 i_stopTime, f32 i_itemFrame,
                                       f32 i_tipFrame, f32 i_subTipFrame);
+    void setRemoteSpinEffect(dusk::multiplayer::SpinEffect effect, bool left);
     void setRemoteBoomerangVisualState(bool i_valid, bool i_linkAnchored,
+                                       const std::optional<dusk::multiplayer::BoomerangWind>& wind,
                                        const cXyz& i_pos, const csXyz& i_angle);
     void setRemoteCopyRodVisualState(bool i_valid, bool i_topUse);
     void setRemoteFishingRodVisualState(
@@ -227,7 +229,7 @@ private:
         JKRMemArchive* archive;
         s32 entry;
         bool mounted;
-        OwnedResourceCacheEntry cache[16];
+        OwnedResourceCacheEntry cache[19]; // Includes wind model, motion and texture animation.
     };
 
     void setOriginalHeap(JKRExpHeap** i_ppheap, u32 i_size);
@@ -302,6 +304,11 @@ private:
     void applyHumanEquipmentMatrices(bool i_presentation);
     void updateRemoteIronBallVisual(bool i_presentation);
     void updateRemoteHookshotVisual(bool i_presentation);
+    void setupWind(OwnedArchiveSlot& archive);
+    void updateWind(bool presentation);
+    void stopWind();
+    void updateActionEffects();
+    void stopActionEffects();
     void updateRemoteBoomerangVisual(bool i_presentation);
     void updateRemoteCopyRodVisual(bool i_presentation);
     void updateRemoteFishingRodVisual(bool i_presentation);
@@ -687,6 +694,16 @@ private:
     bool mRemoteHookshotRenderReady;
     J3DModelData* mpHookshotChainModelData;
     HookshotChainPacket mHookshotChainPacket;
+    dusk::multiplayer::SpinEffect mSpinEffect = dusk::multiplayer::SpinEffect::None;
+    bool mSpinLeft = false;
+    std::array<u32, 6> mSpinEmitters{};
+    std::array<u32, 3> mWindEmitters{};
+    J3DModel* mpWindModel = nullptr;
+    J3DAnmTextureSRTKey* mpWindTexture = nullptr;
+    mDoExt_bckAnm* mpWindAnimation = nullptr;
+    std::optional<dusk::multiplayer::BoomerangWind> mWind;
+    csXyz mPreviousWindAngle = csXyz::Zero;
+    csXyz mRenderedWindAngle = csXyz::Zero;
     bool mRemoteBoomerangVisualValid;
     bool mRemoteBoomerangLinkAnchored;
     cXyz mRemoteBoomerangVisualPos;

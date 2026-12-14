@@ -686,6 +686,42 @@ int main() {
         return 1;
     }
 
+    auto flying = boomerang;
+    flying["state"]["boomerang_visual"]["wind"] = {-32768, 23, 32767, 8, 3.5f};
+    PeerPoseSnapshot effects;
+    if (!decode_and_enforce(json::from_msgpack(json::to_msgpack(flying)), nullptr, effects, error) ||
+        !effects.boomerangWind || effects.boomerangWind->x != -32768 ||
+        effects.boomerangWind->y != 23 || effects.boomerangWind->z != 32767 ||
+        effects.boomerangWind->frame != 8 || effects.boomerangWind->textureFrame != 3.5f) {
+        std::cerr << "wind sample lost: " << error << '\n';
+        return 1;
+    }
+    PeerPoseSnapshot cleared;
+    auto caught = flying;
+    caught["sequence"] = 8;
+    boomerang["sequence"] = 8;
+    caught["state"]["boomerang_visual"]["link_anchored"] = true;
+    if (!decode_and_enforce(caught, &effects, cleared, error) || cleared.boomerangWind ||
+        !decode_and_enforce(boomerang, &effects, cleared, error) || cleared.boomerangWind) {
+        std::cerr << "wind persisted on catch or legacy pose\n";
+        return 1;
+    }
+    flying["state"]["boomerang_visual"]["wind"][2] = 32768;
+    if (decode_and_enforce(flying, nullptr, cleared, error)) return 1;
+    auto spin = pose_message(8, "semantic_gameplay");
+    using dusk::multiplayer::SpinEffect;
+    for (int kind = 1; kind <= int(SpinEffect::Horse); ++kind) {
+        spin["state"]["spin_fx"] = {kind, true};
+        if (!decode_and_enforce(spin, nullptr, effects, error) ||
+            int(effects.spinEffect) != kind || !effects.spinLeft) return 1;
+    }
+    spin["state"]["spin_fx"] = {99, false};
+    if (decode_and_enforce(spin, nullptr, cleared, error)) return 1;
+    spin["sequence"] = 9;
+    spin["state"].erase("spin_fx");
+    if (!decode_and_enforce(spin, &effects, cleared, error) ||
+        cleared.spinEffect != SpinEffect::None || cleared.spinLeft) return 1;
+
     json copyRod = pose_message(8, "semantic_gameplay");
     copyRod["state"].update({
         {"equip_item", 0x46},

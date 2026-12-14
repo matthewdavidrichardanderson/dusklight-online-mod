@@ -1436,6 +1436,8 @@ void sync_remote_link_actor_dummies(const std::map<std::string, PeerPoseSnapshot
             dummy.lanternPresentationValid = false;
         }
         actor->setRemotePose(presentedActorPos, presentedAngleY, static_cast<s8>(pose.room));
+        actor->setRemoteSpinEffect(presentationMode == ReceiverPresentationMode::SemanticGameplay ?
+            pose.spinEffect : SpinEffect::None, pose.spinLeft);
         actor->setSemanticMidna(
             presentationMode == ReceiverPresentationMode::SemanticGameplay &&
                     display_remote_midna_enabled() ?
@@ -1565,11 +1567,13 @@ void sync_remote_link_actor_dummies(const std::map<std::string, PeerPoseSnapshot
         }
         if (presentationMode == ReceiverPresentationMode::SemanticGameplay &&
             dummy.boomerangPresentationValid) {
+            auto wind = pose.boomerangWind;
+            if (wind) wind->y = static_cast<s16>(wind->y + static_cast<s16>(presentedAngleY - pose.angleY));
             actor->setRemoteBoomerangVisualState(
-                true, dummy.boomerangLinkAnchored, dummy.boomerangPresentedPos,
+                true, dummy.boomerangLinkAnchored, wind, dummy.boomerangPresentedPos,
                 dummy.boomerangPresentedAngle);
         } else {
-            actor->setRemoteBoomerangVisualState(false, false, cXyz::Zero,
+            actor->setRemoteBoomerangVisualState(false, false, std::nullopt, cXyz::Zero,
                                                   csXyz::Zero);
         }
         actor->setRemoteCopyRodVisualState(

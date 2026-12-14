@@ -161,13 +161,13 @@ endfunction()
 
 dusklight_remote_link_require_sha256(
     "src/d/actor/d_a_remote_link.cpp"
-    "ebfea95a263e92c6b1c7b4350e81f22d5e049ad20d11b42dca7076d8ed54ae24")
+    "662ca6d837ff8985637186babc6ba28c28deb8905f1912d80335297130d139de")
 dusklight_remote_link_require_sha256(
     "include/d/actor/d_a_remote_link.h"
-    "829700617f27d62f7bee2c657caad75ef99ef193783e888ec4c0f956638dd1c1")
+    "f33a50b9799878cacea361faa520051fb31833850a2ea5d1cb9b20b87627525d")
 dusklight_remote_link_require_sha256(
     "src/dusk/multiplayer/remote_link_dummy.cpp"
-    "60538b8414a3410659a67765dcb25140e7922cff1bc712059cc28b391cace89e")
+    "5904a8104f19691d64072fad5af68862da644ada8355841dabd364d76d76b089")
 dusklight_remote_link_require_sha256(
     "include/dusk/multiplayer/remote_link_dummy.hpp"
     "0B5041A924C629747CDE888F126850B83A30C496AD1DFD633C22B0032E6BE28E")
@@ -358,6 +358,7 @@ set(ONLINE_GAME_SOURCES
     src/game/speedrun_bridge.cpp
     src/game/visual_bridge.cpp
     src/game/remote_link.cpp
+    src/game/remote_effects.cpp
     src/game/remote_link_dummy.cpp
     src/game/semantic_midna.cpp
 )

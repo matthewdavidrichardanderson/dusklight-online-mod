@@ -1494,7 +1494,9 @@ void* daRemoteLink_c::convertArchiveObjectRes(OwnedArchiveSlot& i_slot, s32 i_in
         }
     } else if (nodeType == 'BTP ' || nodeType == 'BTK ' || nodeType == 'BPK ' ||
                nodeType == 'BRK ' || nodeType == 'BLK ' || nodeType == 'BVA ' ||
-               nodeType == 'BXA ')
+               nodeType == 'BXA ' ||
+               (&i_slot == &mEquipmentArchives[l_eqArcAlink] && i_index == dRes_ID_ALINK_BCK_EF_SHIPPU_e &&
+                (nodeType == 'BCK ' || nodeType == 'BCKS')))
     {
         converted = J3DAnmLoaderDataBase::load(raw);
     }
@@ -3507,6 +3509,9 @@ int daRemoteLink_c::CreateHeap() {
         }
     }
 
+    // The BCK calculator must be initialized inside the actor's solid heap.
+    if (mVisualState.form != FORM_WOLF) setupWind(mEquipmentArchives[l_eqArcAlink]);
+
     // TP draws this one-joint model in place of Link while the player archive is
     // being swapped. It is distinct from the animated AL_WF overlay and needs no
     // additional network state.
@@ -4250,6 +4255,7 @@ void daRemoteLink_c::calcModels() {
 
 int daRemoteLink_c::Execute() {
     if (isRemoteLinkSceneUnsafe()) {
+        stopActionEffects();
         stopSemanticMidnaEffects();
         stopRemoteWaterDrops();
         stopRemoteLanternFlame(false);
@@ -4288,6 +4294,7 @@ int daRemoteLink_c::Execute() {
     }
 
     if (!mRemotePresentationVisible) {
+        stopActionEffects();
         stopSemanticMidnaEffects();
         stopRemoteWaterDrops();
         stopRemoteLanternFlame(false);
@@ -4332,6 +4339,7 @@ int daRemoteLink_c::Execute() {
     updatePvpAttentionTarget();
     updatePvpTargetCollision();
     updatePvpMidnaBindEffect();
+    updateActionEffects();
     updateSemanticMidnaEffects();
     if (isRemoteLinkInteractionUnsafe()) {
         stopRemoteBombActor(false);
@@ -5850,6 +5858,7 @@ void daRemoteLink_c::updateRemoteBoomerangVisual(bool i_presentation) {
     }
     mpItemActorModel->calc();
     if (i_presentation) overrideRemoteModelMatrices(mpItemActorModel);
+    if (mWind) updateWind(i_presentation);
     mItemActorMatrixValid = true;
 }
 
@@ -6625,13 +6634,21 @@ void daRemoteLink_c::setRemoteHookshotVisualState(
 }
 
 void daRemoteLink_c::setRemoteBoomerangVisualState(
-    bool i_valid, bool i_linkAnchored, const cXyz& i_pos,
-    const csXyz& i_angle) {
+    bool i_valid, bool i_linkAnchored,
+    const std::optional<dusk::multiplayer::BoomerangWind>& wind,
+    const cXyz& i_pos, const csXyz& i_angle) {
     const bool wasValid = mRemoteBoomerangVisualValid;
     const bool wasLinkAnchored = mRemoteBoomerangLinkAnchored;
     mRemoteBoomerangVisualValid =
         i_valid && mRemoteItemActorKind == 1 &&
         mVisualState.form != FORM_WOLF;
+    if (mRemoteBoomerangVisualValid && !i_linkAnchored && wind) {
+        const auto& prev = mWind ? *mWind : *wind;
+        mPreviousWindAngle.set(prev.x, prev.y, prev.z);
+        mWind = wind;
+    } else if (mWind) {
+        stopWind();
+    }
     if (!mRemoteBoomerangVisualValid) {
         mRemoteBoomerangLinkAnchored = false;
         mRemoteBoomerangPreviousVisualValid = false;
@@ -6856,6 +6873,7 @@ void daRemoteLink_c::setRemotePresentationVisible(bool i_visible) {
     }
     mRemotePresentationVisible = i_visible;
     if (!i_visible) {
+        stopActionEffects();
         attention_info.flags = 0;
         if (mPvpTargetCollisionInitialized) {
             mPvpTargetCyl.OffTgSetBit();
@@ -7848,6 +7866,10 @@ void daRemoteLink_c::drawLinkedItemActorModel() {
     }
 
     mDoExt_modelEntryDL(mpItemActorModel);
+    if (mWind && mpWindModel && mRemoteBoomerangVisualValid && !mRemoteBoomerangLinkAnchored) {
+        g_env_light.setLightTevColorType_MAJI(mpWindModel, &tevStr);
+        mDoExt_modelEntryDL(mpWindModel);
+    }
 
     if (bombActor) {
         bombColor.r = 0;
@@ -8275,6 +8297,7 @@ int daRemoteLink_c::Delete() {
     stopRemoteLanternFlame(true);
     stopRemoteBombActor(false);
     stopRemoteActiveSounds();
+    stopActionEffects();
     releaseSemanticMidna();
     for (u32 i = 0; i < ARRAY_SIZE(mBlendBckCache); ++i) {
         releaseBckCacheEntry(mBlendBckCache[i]);

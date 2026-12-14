@@ -144,6 +144,40 @@ int main() {
     b.isTransforming = true; assert(!predict(a, b, 1, projected)); b.isTransforming = false;
     b.x = 1000; assert(!predict(a, b, 1, projected)); b.x = 1;
     b.linkMatrices.valid = true; assert(!predict(a, b, 1, projected));
+    // A latency increase drains the queue. Then one sample arrives a tick
+    // late together with its successor every fourth tick (67 ms receive gaps).
+    // Detached flight has no predictor. Both the position and looping wind
+    // sample must remain consecutive, even past the ten-second buffer decay.
+    for (int delay : {1, 2, 3}) {
+        PosePlayback<Pose> flight(delay);
+        uint32_t sent = 0, shown = 0;
+        int repeats = 0, skips = 0;
+        auto send = [&] {
+            ++sent;
+            auto p = makePose(sent, 0);
+            p.boomerangVisualValid = true;
+            p.boomerangX = float(sent);
+            p.boomerangWind.emplace().frame = float(sent % 15);
+            flight.push(sent, p);
+        };
+        for (int tick = 1; tick <= 650; ++tick) {
+            if (tick <= 30 || tick > 30 + delay) {
+                if (tick <= 40 || tick % 4 != 0) send();
+                if (tick > 41 && tick % 4 == 1) send();
+            }
+            auto sample = flight.update();
+            if (tick > 60) {
+                if (!sample) ++repeats;
+                else if (sample->sequence != shown + 1 ||
+                         sample->boomerangX != float(shown + 1) ||
+                         sample->boomerangWind->frame != float((shown + 1) % 15)) ++skips;
+            }
+            if (sample) shown = sample->sequence;
+        }
+        std::cout << "flight delay=" << delay << " repeats=" << repeats
+                  << " skips=" << skips << std::endl;
+        assert(repeats == 0 && skips == 0);
+    }
     // Sustained starvation grows headroom; stable delivery returns it to one.
     PosePlayback<int> adaptive;
     adaptive.push(1, 1);
