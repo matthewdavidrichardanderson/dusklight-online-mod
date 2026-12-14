@@ -289,6 +289,18 @@ string(REPLACE
     DUSKLIGHT_ONLINE_REMOTE_LINK_SOURCE
     "${DUSKLIGHT_ONLINE_REMOTE_LINK_SOURCE}"
 )
+set(DUSKLIGHT_ONLINE_REMOTE_EMOTE_CALL "    alignSemanticBodyRootToRemoteRoot();")
+string(FIND "${DUSKLIGHT_ONLINE_REMOTE_LINK_SOURCE}"
+    "${DUSKLIGHT_ONLINE_REMOTE_EMOTE_CALL}" DUSKLIGHT_ONLINE_REMOTE_EMOTE_OFFSET)
+if (DUSKLIGHT_ONLINE_REMOTE_EMOTE_OFFSET EQUAL -1)
+    message(FATAL_ERROR "Pinned Remote Link body calc site changed; refusing a stale adaptation")
+endif ()
+string(REPLACE
+    "${DUSKLIGHT_ONLINE_REMOTE_EMOTE_CALL}"
+    "    dusklight_online::game::emotes::apply_body(this, mpBodyModel);\n${DUSKLIGHT_ONLINE_REMOTE_EMOTE_CALL}"
+    DUSKLIGHT_ONLINE_REMOTE_LINK_SOURCE
+    "${DUSKLIGHT_ONLINE_REMOTE_LINK_SOURCE}"
+)
 file(WRITE
     "${DUSKLIGHT_ONLINE_GENERATED_SOURCE_DIR}/d_a_remote_link_impl.inc"
     "${DUSKLIGHT_ONLINE_REMOTE_LINK_SOURCE}"
@@ -342,6 +354,8 @@ set(ONLINE_GAME_SOURCES
     src/game/chat_emoji.cpp
     src/game/chat_emoji_atlas.cpp
     src/game/voice_chat.cpp
+    src/game/emotes.cpp
+    src/game/emote_audio.cpp
     src/game/player_color.cpp
     src/game/appearance.cpp
     src/game/audio_bridge.cpp
@@ -380,6 +394,7 @@ target_include_directories(dusklight_online PRIVATE
     include
     src
     vendor/stb
+    vendor/fireball
     "${DUSKLIGHT_ONLINE_SDL3_INCLUDE_DIR}"
     "${DUSKLIGHT_ONLINE_GENERATED_INCLUDE_DIR}"
     "${DUSKLIGHT_ONLINE_GENERATED_SOURCE_DIR}"

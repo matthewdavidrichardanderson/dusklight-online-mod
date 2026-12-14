@@ -3,6 +3,7 @@
 #include "dusklight_online/logging.hpp"
 
 #include "dusk/multiplayer/invite_code.hpp"
+#include "dusklight_online/game/emotes.hpp"
 #include "dusklight_online/game/game_adapter.hpp"
 #include "dusklight_online/game/local_pose.hpp"
 #include "dusklight_online/game/protocol_router.hpp"
@@ -779,6 +780,7 @@ void OnlineApp::update() {
     }
     if (game_ != nullptr)
         game_->set_local_voice_chat(kVoiceRuntimeAvailable && bool_value(config_.voiceEnabled));
+    game::emotes::set_volume(masterVolumeGain_);
     const bool captureSyncFlags = captureStatus.enabled ? captureStatus.settings.syncFlags :
                                                           bool_value(config_.syncFlags, true);
     if (game_ != nullptr) {
@@ -1105,6 +1107,7 @@ void OnlineApp::shutdown() {
     router_.reset();
     game_.reset();
     voice_.reset();
+    game::emotes::reset();
     livePublishInitialized_ = false;
     manualSyncWasWaiting_ = false;
     manualSyncCooldownTicks_ = 0;

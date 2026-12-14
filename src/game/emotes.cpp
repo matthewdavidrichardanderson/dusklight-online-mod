@@ -1,0 +1,220 @@
+#include "d/dolzel_rel.h"
+#include "dusklight_online/game/emotes.hpp"
+#include "dusk/multiplayer/remote_link_dummy.hpp"
+#include "game/emote_audio.hpp"
+#include "JSystem/J3DGraphAnimator/J3DJoint.h"
+#include "JSystem/J3DGraphAnimator/J3DModel.h"
+#include "m_Do/m_Do_mtx.h"
+#include "mods/svc/interp.h"
+#include "fireball_service.h"
+
+#include <nlohmann/json.hpp>
+
+#include <algorithm>
+#include <array>
+#include <chrono>
+#include <cmath>
+#include <map>
+#include <vector>
+
+IMPORT_OPTIONAL_SERVICE_VERSION(FireballService, fireball_api, 0);
+
+namespace dusklight_online::game::emotes {
+namespace {
+
+constexpr uint16_t kJoints = 35;
+constexpr double kStaleSeconds = 1.0;
+
+struct Remote {
+    int32_t id = FB_IDLE;
+    uint32_t generation = 0;
+    double start = 0.0;
+    double seen = 0.0;
+    float fps = 0.0f;
+    uint32_t frameCount = 0;
+    float walkBlend = 0.0f;
+    FireballBody body{};
+};
+
+std::map<std::string, Remote> sRemotes;
+bool sLocalDancing = false;
+float sVolume = 1.0f;
+
+double now() {
+    return std::chrono::duration<double>(
+        std::chrono::steady_clock::now().time_since_epoch()).count();
+}
+
+void release(Remote& remote) {
+    if (remote.body.model != nullptr && fireball_api != nullptr) fireball_api->stop(&remote.body);
+    remote.body.model = nullptr;
+}
+
+void go_idle(const std::string& peerId, Remote& remote) {
+    remote.id = FB_IDLE;
+    release(remote);
+    audio_stop(peerId);
+}
+
+bool audio_available() {
+    return fireball_api != nullptr && SERVICE_HAS(fireball_api, FireballService, audio) &&
+           fireball_api->audio != nullptr;
+}
+
+// Frame interpolation captured the pre-emote matrices during calc().
+void record_skin(J3DModel* body) {
+    if (svc_interp == nullptr) return;
+    J3DModelData* data = body->getModelData();
+    for (u16 i = 0; i < data->getJointNum(); ++i) svc_interp->record_mtx(mod_ctx, body->getAnmMtx(i));
+    for (u16 i = 0; i < data->getWEvlpMtxNum(); ++i)
+        svc_interp->record_mtx(mod_ctx, body->getWeightAnmMtx(i));
+}
+
+void visit(J3DJoint* joint, int parent, std::array<int16_t, kJoints>& parents,
+           std::vector<uint16_t>& order) {
+    if (joint == nullptr || joint->getJntNo() >= kJoints) return;
+    const uint16_t index = joint->getJntNo();
+    parents[index] = static_cast<int16_t>(parent);
+    order.push_back(index);
+    for (J3DJoint* child = joint->getChild(); child != nullptr; child = child->getYounger())
+        visit(child, index, parents, order);
+}
+
+}  // namespace
+
+void write_local(nlohmann::json& state) {
+    FireballState local{};
+    sLocalDancing = fireball_api != nullptr && fireball_api->local(&local) == MOD_OK &&
+                    local.id >= 0 && local.fps > 0.0f && local.frameCount > 0;
+    if (!sLocalDancing) return;
+    state["emote"] = {local.id, local.generation, local.elapsedSeconds, local.frame,
+                      local.frameCount, local.fps, local.walkBlend};
+}
+
+void receive(const std::string& peerId, const nlohmann::json& state, double delaySeconds) {
+    const auto emote = state.find("emote");
+    auto found = sRemotes.find(peerId);
+    const bool valid = emote != state.end() && emote->is_array() && emote->size() == 7 &&
+        std::all_of(emote->begin(), emote->end(), [](const nlohmann::json& value) {
+            return value.is_number() && std::isfinite(value.get<double>());
+        });
+    if (!valid) {
+        if (found != sRemotes.end() && found->second.id != FB_IDLE) go_idle(peerId, found->second);
+        return;
+    }
+    const auto& e = *emote;
+    const double id = e[0].get<double>(), generation = e[1].get<double>();
+    const double elapsed = e[2].get<double>(), frame = e[3].get<double>();
+    const double frameCount = e[4].get<double>(), fps = e[5].get<double>();
+    if (id < 0 || id > 255 || generation < 0 || generation > 4294967295.0 || elapsed < 0 ||
+        elapsed > 86400 || frameCount < 1 || frameCount > 1e6 || fps <= 0 || fps > 1000 ||
+        frame < 0 || frame > frameCount) {
+        return;
+    }
+    if (found == sRemotes.end()) found = sRemotes.emplace(peerId, Remote{}).first;
+    Remote& remote = found->second;
+    const double at = now() - std::max(0.0, delaySeconds);
+    remote.seen = now();
+    remote.fps = float(fps);
+    remote.frameCount = uint32_t(frameCount);
+    remote.walkBlend = std::clamp(float(e[6].get<double>()), 0.0f, 1.0f);
+    if (remote.id != int32_t(id) || remote.generation != uint32_t(generation)) {
+        remote.id = int32_t(id);
+        remote.generation = uint32_t(generation);
+        remote.start = at - elapsed;
+        return;
+    }
+    double target = frame;
+    if (remote.id != FB_SIX) {
+        const double predicted = (at - remote.start) * fps;
+        target += std::round((predicted - frame) / frameCount) * frameCount;
+    }
+    const double error = at - target / fps - remote.start;
+    remote.start += std::abs(error) > 0.25 ? error : error * 0.1;
+}
+
+void forget(const std::string& peerId) {
+    const auto found = sRemotes.find(peerId);
+    if (found == sRemotes.end()) return;
+    go_idle(peerId, found->second);
+    sRemotes.erase(found);
+}
+
+void reset() {
+    for (auto& [peerId, remote] : sRemotes) release(remote);
+    sRemotes.clear();
+    audio_stop_all();
+    sLocalDancing = false;
+}
+
+void set_volume(float volume) {
+    sVolume = std::isfinite(volume) ? std::clamp(volume, 0.0f, 1.0f) : 1.0f;
+}
+
+void update_audio(const std::function<Listener(const std::string&)>& listener) {
+    const double t = now();
+    const bool available = audio_available();
+    for (auto& [peerId, remote] : sRemotes) {
+        if (remote.id != FB_IDLE && t - remote.seen > kStaleSeconds) go_idle(peerId, remote);
+        if (remote.id == FB_IDLE || !available || sLocalDancing) {
+            audio_stop(peerId);
+            continue;
+        }
+        const Listener ear = listener(peerId);
+        Clip clip;
+        clip.loops = remote.id != FB_SIX;
+        if (ear.gain <= 0.0f ||
+            fireball_api->audio(remote.id, &clip.samples, &clip.frames, &clip.rate,
+                                &clip.channels) != MOD_OK) {
+            audio_stop(peerId);
+            continue;
+        }
+        audio_play(peerId, clip, t - remote.start, ear.gain * sVolume, ear.pan);
+    }
+}
+
+void apply_body(fopAc_ac_c* actor, J3DModel* body) {
+    std::string peerId;
+    if (actor == nullptr || body == nullptr || sRemotes.empty() ||
+        !dusk::multiplayer::get_remote_link_dummy_peer_id_for_actor(actor, &peerId)) {
+        return;
+    }
+    const auto found = sRemotes.find(peerId);
+    if (found == sRemotes.end()) return;
+    Remote& remote = found->second;
+    J3DModelData* data = body->getModelData();
+    const double frame = std::max(0.0, (now() - remote.start) * remote.fps);
+    if (remote.id == FB_IDLE || fireball_api == nullptr || data == nullptr ||
+        data->getJointNum() != kJoints ||
+        fireball_api->play(&remote.body, body, remote.id, frame, remote.walkBlend) != MOD_OK) {
+        release(remote);
+        return;
+    }
+
+    std::array<int16_t, kJoints> parents;
+    parents.fill(-1);
+    std::vector<uint16_t> order;
+    order.reserve(kJoints);
+    visit(data->getJointTree().getRootNode(), -1, parents, order);
+    if (order.size() != kJoints) {
+        release(remote);
+        return;
+    }
+    std::array<Mtx, kJoints> animated;
+    std::array<Mtx, kJoints> rebuilt;
+    for (uint16_t i = 0; i < kJoints; ++i) MTXCopy(body->getAnmMtx(i), animated[i]);
+    for (const uint16_t joint : order) {
+        const int parent = parents[joint];
+        Mtx inverse;
+        Mtx local;
+        if (!MTXInverse(parent >= 0 ? animated[parent] : body->getBaseTRMtx(), inverse)) return;
+        MTXConcat(inverse, animated[joint], local);
+        remote.body.apply(body, joint, local);
+        MTXConcat(parent >= 0 ? rebuilt[parent] : body->getBaseTRMtx(), local, rebuilt[joint]);
+    }
+    for (uint16_t i = 0; i < kJoints; ++i) body->setAnmMtx(i, rebuilt[i]);
+    body->calcWeightEnvelopeMtx();
+    record_skin(body);
+}
+
+}  // namespace dusklight_online::game::emotes

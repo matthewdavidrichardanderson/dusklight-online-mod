@@ -1,5 +1,6 @@
 #include "f_pc/f_pc_profile.h"
 #include "dusklight_online/game/appearance.hpp"
+#include "dusklight_online/game/emotes.hpp"
 
 #include "Z2AudioLib/Z2SeMgr.h"
 #include "Z2AudioLib/Z2AudioMgr.h"

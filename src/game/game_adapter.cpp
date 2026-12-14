@@ -1,4 +1,5 @@
 #include "dusklight_online/game/appearance.hpp"
+#include "dusklight_online/game/emotes.hpp"
 #include "dusklight_online/game/game_adapter.hpp"
 #include "dusklight_online/game/pickup_sync.hpp"
 #include "dusklight_online/game/randomizer_check_names.hpp"
@@ -3964,6 +3965,20 @@ void GameAdapter::update(bool syncFlagsEnabled, bool syncWorldEnabled, bool remo
         // the process deletion list (the recurring Ordon/load crash family).
         dusk::multiplayer::destroy_all_remote_link_dummies();
     }
+    emotes::update_audio([&](const std::string& peerId) {
+        emotes::Listener ear;
+        const auto shown = presentedPoses_.find(peerId);
+        if (shown == presentedPoses_.end() || !shown->second.valid ||
+            shown->second.stage.size() >= sizeof(net::udp::VoicePosition::stageName)) return ear;
+        net::udp::VoicePosition position;
+        std::memcpy(position.stageName, shown->second.stage.data(), shown->second.stage.size());
+        position.x = shown->second.x;
+        position.y = shown->second.y;
+        position.z = shown->second.z;
+        ear.gain = voice_gain(position, status.settings.voiceProximityRange);
+        ear.pan = voice_pan(position);
+        return ear;
+    });
     // The remote-model option controls what this client receives/renders. It
     // must not stop this client's own pose/audio stream: other peers can still
     // have their models enabled and need our state.
@@ -3982,6 +3997,7 @@ void GameAdapter::update(bool syncFlagsEnabled, bool syncWorldEnabled, bool remo
                              matrixStreamingEnabled, captureMidna, poseMessage,
                              &poseDiagnostics)) {
                 auto& state = poseMessage.at("state");
+                emotes::write_local(state);
                 nlohmann::json midnaMessage;
                 if (const auto midna = state.find("midna_visual_v2"); midna != state.end()) {
                     if (captureMidna) {
@@ -4696,7 +4712,10 @@ ApplyResult GameAdapter::consume_udp(const net::Event& event) {
             ++timing.packets;
             ++timing.pending;
         }
-        posePlayback_[event.peerId].push(pose.sequence, pose);
+        auto& playback = posePlayback_[event.peerId];
+        playback.push(pose.sequence, pose);
+        emotes::receive(event.peerId, expandedMessage.at("state"),
+                        playback.delay_ticks() / 30.0);
         peerPoses_[event.peerId] = std::move(pose);
         return ApplyResult::Applied;
     }
@@ -5009,6 +5028,7 @@ void GameAdapter::peer_left(std::string_view peerId) {
     presentedPoses_.erase(key);
     dusk::multiplayer::destroy_remote_link_dummy(key);
     dusk::multiplayer::erase_remote_actor_peer(key);
+    emotes::forget(key);
     clear_remote_pose_history(key);
     pendingProgressionCues_.erase(
         std::remove_if(pendingProgressionCues_.begin(), pendingProgressionCues_.end(),
@@ -5080,6 +5100,7 @@ void GameAdapter::reset_session() {
     reset_local_pose_state();
     dusk::multiplayer::destroy_all_remote_link_dummies();
     dusk::multiplayer::reset_remote_actor_bridge();
+    emotes::reset();
     reset_bomb_sync_state();
     peerNames_.clear();
     appearance::reset_peers();
