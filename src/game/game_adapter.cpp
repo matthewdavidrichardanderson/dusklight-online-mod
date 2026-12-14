@@ -3820,6 +3820,14 @@ void GameAdapter::update(bool syncFlagsEnabled, bool syncWorldEnabled, bool remo
                            status.name,
                            peerPoses_, transport_.peers(), playerLocations, playerLatencies,
                            promptView);
+    std::set<std::string> voiceChatPeers;
+    for (const auto& [peerId, presence] : peerPresence_) {
+        if (!localVoiceChat_) break;
+        const auto voice = presence.find("voice_chat");
+        if (voice != presence.end() && voice->is_boolean() && voice->get<bool>())
+            voiceChatPeers.insert(peerId);
+    }
+    set_voice_chat_peers(voiceChatPeers);
     dusk::multiplayer::set_remote_actor_options(
                                                 displayMidnaEnabled,
                                                 status.welcomed && syncWorldEnabled &&
@@ -4736,6 +4744,12 @@ void GameAdapter::set_player_color(uint32_t color, uint32_t outfit, uint32_t zor
     publish_player_color();
 }
 
+void GameAdapter::set_local_voice_chat(bool enabled) {
+    if (localVoiceChat_ == enabled) return;
+    localVoiceChat_ = enabled;
+    if (transport_.status().state == net::State::Connected) publish_player_color();
+}
+
 void GameAdapter::sample_live_field_map_marker() {
     // The pause menu moves Link's actor into menu space. Keep the last sampled
     // gameplay map position until normal play resumes.
@@ -4786,6 +4800,7 @@ void GameAdapter::publish_player_color() {
                              {"player_color", appearance::color_string(appearance::local_color())},
                              {"outfit_color", appearance::color_string(appearance::local_outfit_color())},
                              {"zora_color", appearance::color_string(appearance::local_zora_color())},
+                             {"voice_chat", localVoiceChat_},
                              {"latency_probe", ++nextLatencyNonce_}};
     nlohmann::json echoes = nlohmann::json::object();
     for (const auto& [peerId, probe] : latencyEchoes_) {

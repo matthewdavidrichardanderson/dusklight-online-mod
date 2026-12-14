@@ -87,8 +87,11 @@ struct VoiceChat::Impl {
         uint32_t sequence = 0;
         bool playing = false;
         std::chrono::steady_clock::time_point lastArrival{};
+        std::chrono::steady_clock::time_point lastSpeech{};
         int prebufferFrames = Impl::prebufferFrames;
     };
+    static constexpr float speakingRms = 0.02f;
+    static constexpr auto speakingHold = std::chrono::milliseconds(300);
     std::map<std::string, Peer> peers;
 
     bool load_sdl() {
@@ -351,6 +354,12 @@ void VoiceChat::receive(std::string_view peerId, uint32_t sequence,
                                     pcm.data(), pcm.size(), 0);
     if (samples <= 0) return;
     peer.sequence = sequence;
+    double energy = 0.0;
+    for (int i = 0; i < samples; ++i) {
+        const double sample = pcm[i] / 32768.0;
+        energy += sample * sample;
+    }
+    if (std::sqrt(energy / samples) >= Impl::speakingRms) peer.lastSpeech = now;
     queue_audio(pcm.data(), samples);
     if (!peer.playing && impl_->queued(peer.stream) >= peer.prebufferFrames * frameBytes) {
         peer.playing = impl_->resumeStream(peer.stream);
@@ -367,6 +376,19 @@ void VoiceChat::peer_left(std::string_view peerId) {
 #else
     (void)peerId;
 #endif
+}
+
+std::vector<std::string> VoiceChat::speaking_peers() const {
+    std::vector<std::string> result;
+#if defined(DUSKLIGHT_ONLINE_VOICE)
+    if (!impl_->enabled) return result;
+    const auto now = std::chrono::steady_clock::now();
+    for (const auto& [id, peer] : impl_->peers) {
+        if (peer.lastSpeech != std::chrono::steady_clock::time_point{} &&
+            now - peer.lastSpeech <= Impl::speakingHold) result.push_back(id);
+    }
+#endif
+    return result;
 }
 
 void VoiceChat::stop() {

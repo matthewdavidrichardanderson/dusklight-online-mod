@@ -381,16 +381,20 @@ int main(int argc, char** argv) {
                                       std::pair{"C06030", ""}, std::pair{"", "204060"},
                                       std::pair{"", ""}}) {
         const char* zora = outfit[0] == '\0' ? "00ABCD" : "";
+        const bool voiceChat = outfit[0] != '\0';
         alice.send({{"type", "presence"}, {"player_color", color},
-                    {"outfit_color", outfit}, {"zora_color", zora}, {"client_id", "spoof"}});
+                    {"outfit_color", outfit}, {"zora_color", zora}, {"voice_chat", voiceChat},
+                    {"client_id", "spoof"}});
         pump(host, alice, bob, 20);
         nlohmann::json appearance;
         if (!drain_for_type(bob, "presence", &appearance) ||
+            appearance.value("voice_chat", !voiceChat) != voiceChat ||
             appearance.value("outfit_color", "missing") != outfit ||
             appearance.value("zora_color", "missing") != zora ||
             appearance.value("player_color", "missing") != color ||
             appearance.value("client_id", "") == "spoof") fail("direct appearance forwarding");
         if (!drain_for_type(host, "presence", &appearance) ||
+            appearance.value("voice_chat", !voiceChat) != voiceChat ||
             appearance.value("outfit_color", "missing") != outfit ||
             appearance.value("zora_color", "missing") != zora ||
             appearance.value("player_color", "missing") != color) fail("host appearance receipt");

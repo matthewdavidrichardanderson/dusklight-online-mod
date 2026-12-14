@@ -7,8 +7,10 @@
 #include <cstdint>
 #include <map>
 #include <optional>
+#include <set>
 #include <string>
 #include <string_view>
+#include <vector>
 
 namespace dusklight_online::game {
 
@@ -74,6 +76,8 @@ void cancel_voice_mute_hotkey_capture();
 [[nodiscard]] bool take_voice_mute_hotkey_toggle();
 [[nodiscard]] std::string voice_mute_hotkey_name(int scancode);
 void set_voice_mute_indicator(bool visible);
+void set_voice_chat_peers(const std::set<std::string>& peers);
+void set_voice_speaking_peers(const std::vector<std::string>& peers);
 void reset_visual_overlays();
 
 }  // namespace dusklight_online::game

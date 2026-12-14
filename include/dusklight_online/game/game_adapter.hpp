@@ -87,6 +87,7 @@ public:
 
     void set_player_color(uint32_t color, uint32_t outfit, uint32_t zora);
     void publish_player_color();
+    void set_local_voice_chat(bool enabled);
     [[nodiscard]] std::optional<uint32_t> peer_latency_ms(std::string_view peerId) const;
     [[nodiscard]] std::optional<net::udp::VoicePosition> voice_position() const;
     [[nodiscard]] float voice_gain(const net::udp::VoicePosition& position,
@@ -108,6 +109,7 @@ private:
     net::Transport& transport_;
     std::map<std::string, std::string> peerNames_;
     std::map<std::string, nlohmann::json> peerPresence_;
+    bool localVoiceChat_ = false;
     std::optional<PlayerLocationView::FieldMapMarker> liveFieldMapMarker_;
     mutable std::optional<net::udp::VoicePosition> lastVoicePosition_;
     struct LatencyProbe {

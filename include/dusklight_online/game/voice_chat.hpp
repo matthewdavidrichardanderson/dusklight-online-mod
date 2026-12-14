@@ -29,6 +29,7 @@ public:
     void receive(std::string_view peerId, uint32_t sequence,
                  std::span<const uint8_t> encoded, float proximityGain, float pan);
     void peer_left(std::string_view peerId);
+    [[nodiscard]] std::vector<std::string> speaking_peers() const;
     void stop();
     [[nodiscard]] const std::string& error() const;
 

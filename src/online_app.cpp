@@ -775,7 +775,10 @@ void OnlineApp::update() {
         if (voiceEnabled && !voiceError.empty() && voiceError != lastVoiceError_)
             game::push_online_notification(voiceError, 4.0f, true);
         lastVoiceError_ = voiceEnabled ? voiceError : std::string();
+        game::set_voice_speaking_peers(voice_->speaking_peers());
     }
+    if (game_ != nullptr)
+        game_->set_local_voice_chat(kVoiceRuntimeAvailable && bool_value(config_.voiceEnabled));
     const bool captureSyncFlags = captureStatus.enabled ? captureStatus.settings.syncFlags :
                                                           bool_value(config_.syncFlags, true);
     if (game_ != nullptr) {

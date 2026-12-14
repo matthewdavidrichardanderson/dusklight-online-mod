@@ -15,6 +15,7 @@
 #include <map>
 #include <memory>
 #include <optional>
+#include <set>
 #include <string>
 #include <utility>
 #include <vector>
@@ -110,10 +111,21 @@ struct MapMarker {
     PlayerColor color{255, 255, 255, 255};
 };
 
+// Speaker icon pieces live in the nametag atlas: body, then three waves.
+constexpr int kSpeakerPieces = 4;
+constexpr float kSpeakerWidth = 49.0f;
+constexpr float kSpeakerHeight = 48.0f;
+constexpr float kSpeakerPad = 1.0f;
+constexpr int kSpeakerTexelsPerUnit = 2;
+constexpr float kSpeakerWaveCenterX = 21.0f;
+constexpr float kSpeakerWaveCenterY = 24.0f;
+
 struct NameLabelFontAtlas {
     ImFontAtlas atlas;
     ImFont* font = nullptr;
     ImFont* uiFont = nullptr;
+    std::array<int, kSpeakerPieces> speakerRects{};
+    std::array<ImFontGlyph, kSpeakerPieces> speakerGlyphs{};
     ResourceBuffer fontBuffer = RESOURCE_BUFFER_INIT;
     ResourceBuffer uiFontBuffer = RESOURCE_BUFFER_INIT;
     std::vector<u8> rgbaPixels;
@@ -147,6 +159,10 @@ bool sNameLabelsEnabled = true;
 bool sRemoteModelEnabled = true;
 bool sPlayerListEnabled = false;
 bool sVoiceMuteIndicator = false;
+std::set<std::string> sVoiceChatPeers;
+std::set<std::string> sVoiceSpeakingPeers;
+std::map<std::string, float> sVoiceWaveLevels;
+std::chrono::steady_clock::time_point sVoiceWaveTick{};
 bool sVoiceMuteHotkeyEnabled = false;
 bool sVoiceMuteHotkeyCapture = false;
 bool sVoiceMuteHotkeyTogglePending = false;
@@ -715,6 +731,72 @@ void draw_field_map_markers(dMenuMapCommon_c* iconList) {
     }
 }
 
+int speaker_texels(float units) {
+    return static_cast<int>((units + kSpeakerPad * 2.0f) * kSpeakerTexelsPerUnit);
+}
+
+bool speaker_piece_contains(int piece, float x, float y) {
+    if (piece == 0) {
+        // Rounded corners keep the 8 outline passes from showing separate tips.
+        constexpr float kRadius = 2.2f;
+        static constexpr std::array<std::array<float, 2>, 6> kInset = {{
+            {5.2f, 18.2f}, {13.9f, 18.2f}, {21.8f, 10.3f},
+            {21.8f, 37.7f}, {13.9f, 29.8f}, {5.2f, 29.8f},
+        }};
+        bool inside = false;
+        float nearest = FLT_MAX;
+        for (size_t i = 0, j = kInset.size() - 1; i < kInset.size(); j = i++) {
+            const auto [ax, ay] = kInset[j];
+            const auto [bx, by] = kInset[i];
+            if ((by > y) != (ay > y) && x < (ax - bx) * (y - by) / (ay - by) + bx)
+                inside = !inside;
+            const float ex = bx - ax, ey = by - ay;
+            const float t = std::clamp(((x - ax) * ex + (y - ay) * ey) / (ex * ex + ey * ey),
+                                       0.0f, 1.0f);
+            const float dx = x - (ax + ex * t), dy = y - (ay + ey * t);
+            nearest = std::min(nearest, dx * dx + dy * dy);
+        }
+        return inside || nearest <= kRadius * kRadius;
+    }
+    static constexpr float kRadius[] = {9.0f, 16.5f, 24.0f};
+    constexpr float kHalfThickness = 2.3f;
+    constexpr float kHalfAngle = 0.84f;
+    const float radius = kRadius[piece - 1];
+    const float dx = x - kSpeakerWaveCenterX;
+    const float dy = y - kSpeakerWaveCenterY;
+    float distance;
+    if (dx > 0.0f && std::fabs(std::atan2(dy, dx)) <= kHalfAngle) {
+        distance = std::fabs(std::sqrt(dx * dx + dy * dy) - radius);
+    } else {
+        const float endX = radius * std::cos(kHalfAngle);
+        const float endY = radius * std::sin(kHalfAngle);
+        const float ey = std::fabs(dy) - endY;
+        distance = std::sqrt((dx - endX) * (dx - endX) + ey * ey);
+    }
+    return distance <= kHalfThickness;
+}
+
+void rasterize_speaker_piece(int piece, unsigned char* pixels, int stride,
+                             const ImFontAtlasCustomRect& rect) {
+    constexpr int kSamples = 4;
+    for (int ty = 0; ty < rect.Height; ++ty) {
+        for (int tx = 0; tx < rect.Width; ++tx) {
+            int covered = 0;
+            for (int sy = 0; sy < kSamples; ++sy) {
+                for (int sx = 0; sx < kSamples; ++sx) {
+                    const float x = (tx + (sx + 0.5f) / kSamples) / kSpeakerTexelsPerUnit -
+                                    kSpeakerPad;
+                    const float y = (ty + (sy + 0.5f) / kSamples) / kSpeakerTexelsPerUnit -
+                                    kSpeakerPad;
+                    covered += speaker_piece_contains(piece, x, y) ? 1 : 0;
+                }
+            }
+            pixels[size_t(rect.Y + ty) * stride + rect.X + tx] =
+                static_cast<unsigned char>(covered * 255 / (kSamples * kSamples));
+        }
+    }
+}
+
 NameLabelFontAtlas* get_font_atlas() {
     if (sFontAtlas == nullptr) sFontAtlas = std::make_unique<NameLabelFontAtlas>();
     NameLabelFontAtlas& atlas = *sFontAtlas;
@@ -740,13 +822,35 @@ NameLabelFontAtlas* get_font_atlas() {
     atlas.font = atlas.atlas.AddFontFromMemoryTTF(
         atlas.fontBuffer.data, static_cast<int>(atlas.fontBuffer.size), config.SizePixels,
         &config);
-    if (atlas.uiFont == nullptr || atlas.font == nullptr || !atlas.atlas.Build()) return nullptr;
+    if (atlas.uiFont == nullptr || atlas.font == nullptr) return nullptr;
+    for (int& rect : atlas.speakerRects) {
+        rect = atlas.atlas.AddCustomRectRegular(speaker_texels(kSpeakerWidth),
+                                                speaker_texels(kSpeakerHeight));
+    }
+    if (!atlas.atlas.Build()) return nullptr;
 
     unsigned char* alphaPixels = nullptr;
     int bytesPerPixel = 0;
     atlas.atlas.GetTexDataAsAlpha8(&alphaPixels, &atlas.texWidth, &atlas.texHeight,
                                    &bytesPerPixel);
     if (alphaPixels == nullptr || atlas.texWidth <= 0 || atlas.texHeight <= 0) return nullptr;
+    for (int piece = 0; piece < kSpeakerPieces; ++piece) {
+        const ImFontAtlasCustomRect* rect =
+            atlas.atlas.GetCustomRectByIndex(atlas.speakerRects[piece]);
+        if (rect == nullptr || !rect->IsPacked()) return nullptr;
+        rasterize_speaker_piece(piece, alphaPixels, atlas.texWidth, *rect);
+        ImVec2 uv0, uv1;
+        atlas.atlas.CalcCustomRectUV(rect, &uv0, &uv1);
+        ImFontGlyph& glyph = atlas.speakerGlyphs[piece];
+        glyph = ImFontGlyph{};
+        glyph.Visible = 1;
+        glyph.X0 = -kSpeakerPad;
+        glyph.Y0 = -kSpeakerPad;
+        glyph.X1 = kSpeakerWidth + kSpeakerPad;
+        glyph.Y1 = kSpeakerHeight + kSpeakerPad;
+        glyph.U0 = uv0.x; glyph.V0 = uv0.y;
+        glyph.U1 = uv1.x; glyph.V1 = uv1.y;
+    }
     atlas.rgbaPixels.resize(size_t(atlas.texWidth) * atlas.texHeight * 4);
     for (int i = 0; i < atlas.texWidth * atlas.texHeight; ++i) {
         atlas.rgbaPixels[i * 4 + 0] = 0xff;
@@ -1979,11 +2083,20 @@ void draw_text_run(NameLabelFontAtlas& atlas, const cXyz& origin, const cXyz& ri
     }
 }
 
+f32 ease_out_back(f32 t) {
+    constexpr f32 c1 = 1.70158f;
+    constexpr f32 c3 = c1 + 1.0f;
+    const f32 u = t - 1.0f;
+    return 1.0f + c3 * u * u * u + c1 * u * u;
+}
+
 void draw_world_text(NameLabelFontAtlas& atlas, const cXyz& worldPos,
-                     const JUtility::TColor& color, const char* text) {
+                     const JUtility::TColor& color, const char* text,
+                     std::optional<f32> speakerWaves) {
     constexpr size_t kVerticesPerGlyph = 4;
     constexpr size_t kDrawPasses = 9;
-    constexpr size_t kMaxCodeUnits = UINT16_MAX / (kVerticesPerGlyph * kDrawPasses);
+    constexpr size_t kMaxCodeUnits =
+        UINT16_MAX / (kVerticesPerGlyph * kDrawPasses) - kSpeakerPieces;
     const size_t codeUnits = bounded_text_length(text, kMaxCodeUnits);
     const size_t visibleGlyphs = count_visible_glyphs(atlas, text, codeUnits);
     Mtx invView;
@@ -1993,8 +2106,51 @@ void draw_world_text(NameLabelFontAtlas& atlas, const cXyz& worldPos,
     const cXyz up(invView[0][1], invView[1][1], invView[2][1]);
     constexpr f32 kScale = 0.34f;
     constexpr f32 kOutlineOffset = 2.35f;
-    const cXyz origin = worldPos - right * ((measure_text(atlas, text, codeUnits) * 0.5f - 2.5f) * kScale) +
+    constexpr f32 kSpeakerGap = 10.0f;
+
+    // Size the speaker just above the capital height and sit it on the caps.
+    const ImFontGlyph* cap = atlas.font->FindGlyph(ImWchar('H'));
+    const f32 capTop = cap != nullptr ? cap->Y0 : 0.0f;
+    const f32 capHeight = cap != nullptr ? cap->Y1 - cap->Y0 : atlas.font->Ascent;
+    const f32 speakerScale = capHeight * 1.15f / kSpeakerHeight;
+    const f32 speakerSpan = speakerWaves ? kSpeakerWidth * speakerScale + kSpeakerGap : 0.0f;
+
+    const f32 textWidth = measure_text(atlas, text, codeUnits);
+    const cXyz origin = worldPos - right * (((textWidth + speakerSpan) * 0.5f - 2.5f) * kScale) +
                         up * (atlas.font->Ascent * kScale + 16.0f);
+    const cXyz iconLeft = origin + right * ((textWidth + kSpeakerGap) * kScale);
+
+    struct Piece { const ImFontGlyph* glyph; f32 scale; u8 alpha; };
+    std::array<Piece, kSpeakerPieces> pieces{};
+    size_t pieceCount = 0;
+    if (speakerWaves) {
+        pieces[pieceCount++] = {&atlas.speakerGlyphs[0], 1.0f, 255};
+        for (int wave = 0; wave < 3; ++wave) {
+            const f32 t = std::clamp((*speakerWaves - wave * 0.2f) / 0.4f, 0.0f, 1.0f);
+            if (t <= 0.0f) continue;
+            pieces[pieceCount++] = {&atlas.speakerGlyphs[wave + 1],
+                                    0.35f + 0.65f * ease_out_back(t),
+                                    static_cast<u8>(std::min(t * 3.0f, 1.0f) * 255.0f)};
+        }
+    }
+    const f32 iconUnit = speakerScale * kScale;
+    const f32 iconTop = capTop + capHeight * 0.6f - kSpeakerHeight * speakerScale * 0.5f;
+    const cXyz iconOrigin = iconLeft - up * (iconTop * kScale);
+    const auto draw_speaker = [&](const cXyz& shift, bool outlinePass) {
+        for (size_t i = 0; i < pieceCount; ++i) {
+            const Piece& piece = pieces[i];
+            const u8 alpha = static_cast<u8>(piece.alpha * color.a / 255);
+            const JUtility::TColor tint = outlinePass ?
+                JUtility::TColor(0, 0, 0, alpha) :
+                JUtility::TColor(color.r, color.g, color.b, alpha);
+            // Waves grow out of the cone, so scale them about its mouth.
+            const cXyz pivot = iconOrigin + right * (kSpeakerWaveCenterX * iconUnit) -
+                               up * (kSpeakerWaveCenterY * iconUnit);
+            const cXyz pieceOrigin = pivot + (iconOrigin - pivot) * piece.scale + shift;
+            emit_glyph(pieceOrigin, right, up, iconUnit * piece.scale, *piece.glyph, tint);
+        }
+    };
+
     const JUtility::TColor outline(0, 0, 0, color.a);
     static const cXyz kOffsets[] = {
         {-1.0f, -1.0f, 0.0f}, {0.0f, -1.0f, 0.0f}, {1.0f, -1.0f, 0.0f},
@@ -2002,14 +2158,15 @@ void draw_world_text(NameLabelFontAtlas& atlas, const cXyz& worldPos,
         {0.0f, 1.0f, 0.0f},   {1.0f, 1.0f, 0.0f},
     };
     GXBegin(GX_QUADS, GX_VTXFMT0,
-            static_cast<u16>(visibleGlyphs * kDrawPasses * kVerticesPerGlyph));
+            static_cast<u16>((visibleGlyphs + pieceCount) * kDrawPasses * kVerticesPerGlyph));
     for (const cXyz& offset : kOffsets) {
-        draw_text_run(atlas,
-            origin + right * (offset.x * kOutlineOffset * kScale) -
-                     up * (offset.y * kOutlineOffset * kScale),
-            right, up, kScale, outline, text, codeUnits);
+        const cXyz shift = right * (offset.x * kOutlineOffset * kScale) -
+                           up * (offset.y * kOutlineOffset * kScale);
+        draw_text_run(atlas, origin + shift, right, up, kScale, outline, text, codeUnits);
+        draw_speaker(shift, true);
     }
     draw_text_run(atlas, origin, right, up, kScale, color, text, codeUnits);
+    draw_speaker(cXyz(0.0f, 0.0f, 0.0f), false);
     GXEnd();
 }
 
@@ -2037,13 +2194,29 @@ void draw_name_labels() {
     }
     std::sort(labels.begin(), labels.end(),
               [](const Label& a, const Label& b) { return a.distance > b.distance; });
+    const auto now = std::chrono::steady_clock::now();
+    const f32 dt = sVoiceWaveTick == std::chrono::steady_clock::time_point{} ? 0.0f :
+        std::min(std::chrono::duration<f32>(now - sVoiceWaveTick).count(), 0.1f);
+    sVoiceWaveTick = now;
+    for (auto it = sVoiceWaveLevels.begin(); it != sVoiceWaveLevels.end();) {
+        if (!sVoiceChatPeers.contains(it->first)) it = sVoiceWaveLevels.erase(it);
+        else ++it;
+    }
+    for (const std::string& peerId : sVoiceChatPeers) {
+        f32& level = sVoiceWaveLevels[peerId];
+        level = sVoiceSpeakingPeers.contains(peerId) ?
+            std::min(level + dt / 0.3f, 1.0f) : std::max(level - dt / 0.3f, 0.0f);
+    }
     if (labels.empty()) return;
     setup_label_gx(*atlas);
     for (const Label& label : labels) {
         const PlayerColor value = color_for_peer(label.peerId);
+        const auto waves = sVoiceWaveLevels.find(label.peerId);
         draw_world_text(*atlas, label.pos,
                         JUtility::TColor(value.r, value.g, value.b, value.a),
-                        label.text.c_str());
+                        label.text.c_str(),
+                        waves != sVoiceWaveLevels.end() ? std::optional<f32>(waves->second) :
+                                                          std::nullopt);
     }
     J3DShape::resetVcdVatCache();
 }
@@ -2270,6 +2443,14 @@ void set_voice_mute_indicator(bool visible) {
     sVoiceMuteIndicator = visible;
 }
 
+void set_voice_chat_peers(const std::set<std::string>& peers) {
+    sVoiceChatPeers = peers;
+}
+
+void set_voice_speaking_peers(const std::vector<std::string>& peers) {
+    sVoiceSpeakingPeers = {peers.begin(), peers.end()};
+}
+
 void reset_visual_overlays() {
     close_chat_input();
     sConnected = false;
@@ -2284,6 +2465,9 @@ void reset_visual_overlays() {
     sVoiceMuteHotkeyBindingPending.reset();
     sPoses.clear();
     sNames.clear();
+    sVoiceChatPeers.clear();
+    sVoiceSpeakingPeers.clear();
+    sVoiceWaveLevels.clear();
     sLocations.clear();
     sLatencies.clear();
     sRoom.clear();
