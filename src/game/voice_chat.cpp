@@ -28,6 +28,7 @@ struct VoiceChat::Impl {
     static constexpr int sampleRate = 48000;
     static constexpr int frameSamples = 960;
     static constexpr int playbackChannels = 2;
+    static constexpr int playbackFrameSamples = frameSamples * playbackChannels;
     static constexpr int prebufferFrames = 4;
     static constexpr int maxQueuedFrames = 15;
     static constexpr size_t maxPacketBytes = 400;
@@ -43,7 +44,6 @@ struct VoiceChat::Impl {
     using OpenStream = decltype(&SDL_OpenAudioDeviceStream);
     using DestroyStream = decltype(&SDL_DestroyAudioStream);
     using ResumeStream = decltype(&SDL_ResumeAudioStreamDevice);
-    using PauseStream = decltype(&SDL_PauseAudioStreamDevice);
     using Available = decltype(&SDL_GetAudioStreamAvailable);
     using Queued = decltype(&SDL_GetAudioStreamQueued);
     using ClearStream = decltype(&SDL_ClearAudioStream);
@@ -61,7 +61,6 @@ struct VoiceChat::Impl {
     OpenStream openStream = nullptr;
     DestroyStream destroyStream = nullptr;
     ResumeStream resumeStream = nullptr;
-    PauseStream pauseStream = nullptr;
     Available available = nullptr;
     Queued queued = nullptr;
     ClearStream clearStream = nullptr;
@@ -72,6 +71,7 @@ struct VoiceChat::Impl {
     bool sdlLoaded = false;
     SDL_AudioStream* captureStream = nullptr;
     SDL_AudioDeviceID captureDevice = 0;
+    SDL_AudioDeviceID playbackDevice = 0;
     OpusEncoder* encoder = nullptr;
     std::string inputName;
     bool enabled = false;
@@ -86,6 +86,7 @@ struct VoiceChat::Impl {
         SDL_AudioStream* stream = nullptr;
         uint32_t sequence = 0;
         bool playing = false;
+        std::vector<int16_t> playbackBuffer;
         std::chrono::steady_clock::time_point lastArrival{};
         std::chrono::steady_clock::time_point lastSpeech{};
         int prebufferFrames = Impl::prebufferFrames;
@@ -118,7 +119,6 @@ struct VoiceChat::Impl {
         openStream = reinterpret_cast<OpenStream>(resolve("SDL_OpenAudioDeviceStream"));
         destroyStream = reinterpret_cast<DestroyStream>(resolve("SDL_DestroyAudioStream"));
         resumeStream = reinterpret_cast<ResumeStream>(resolve("SDL_ResumeAudioStreamDevice"));
-        pauseStream = reinterpret_cast<PauseStream>(resolve("SDL_PauseAudioStreamDevice"));
         available = reinterpret_cast<Available>(resolve("SDL_GetAudioStreamAvailable"));
         queued = reinterpret_cast<Queued>(resolve("SDL_GetAudioStreamQueued"));
         clearStream = reinterpret_cast<ClearStream>(resolve("SDL_ClearAudioStream"));
@@ -126,8 +126,9 @@ struct VoiceChat::Impl {
         writeStream = reinterpret_cast<WriteStream>(resolve("SDL_PutAudioStreamData"));
         streamGain = reinterpret_cast<StreamGain>(resolve("SDL_SetAudioStreamGain"));
         freeMemory = reinterpret_cast<Free>(resolve("SDL_free"));
-        sdlLoaded = listDevices && deviceName && openStream && destroyStream &&
-            resumeStream && pauseStream && available && queued && clearStream &&
+        sdlLoaded = listDevices && deviceName && openDevice && closeDevice &&
+            createStream && bindStream && openStream && destroyStream &&
+            resumeStream && available && queued && clearStream &&
             readStream && writeStream && streamGain && freeMemory;
         if (!sdlLoaded) lastError = "SDL3 audio functions are unavailable";
         return sdlLoaded;
@@ -141,6 +142,37 @@ struct VoiceChat::Impl {
     void close_peer(Peer& peer) {
         if (peer.stream != nullptr) { destroyStream(peer.stream); peer.stream = nullptr; }
         if (peer.decoder != nullptr) { opus_decoder_destroy(peer.decoder); peer.decoder = nullptr; }
+    }
+    bool open_peer_stream(Peer& peer) {
+        const SDL_AudioSpec spec{SDL_AUDIO_S16, playbackChannels, sampleRate};
+        // Keep this logical device for the lifetime of the voice subsystem.
+        // A peer joining or leaving only changes the streams bound to it.
+        if (playbackDevice == 0) {
+            playbackDevice = openDevice(SDL_AUDIO_DEVICE_DEFAULT_PLAYBACK, &spec);
+            if (playbackDevice == 0) return false;
+        }
+        peer.stream = createStream(&spec, nullptr);
+        return peer.stream != nullptr && bindStream(playbackDevice, peer.stream);
+    }
+    void reset_peer_buffer(Peer& peer) {
+        clearStream(peer.stream);
+        peer.playbackBuffer.clear();
+        peer.playing = false;
+    }
+    void queue_peer_audio(Peer& peer, std::span<const int16_t> stereo) {
+        if (peer.playing) {
+            if (!writeStream(peer.stream, stereo.data(), static_cast<int>(stereo.size_bytes())))
+                reset_peer_buffer(peer);
+            return;
+        }
+        // Pausing the shared device would pause every peer. Hold initial
+        // samples here until this peer alone has enough audio to start.
+        peer.playbackBuffer.insert(peer.playbackBuffer.end(), stereo.begin(), stereo.end());
+        const size_t prebufferSamples = peer.prebufferFrames * playbackFrameSamples;
+        if (peer.playbackBuffer.size() < prebufferSamples) return;
+        const auto samples = std::span(peer.playbackBuffer);
+        peer.playing = writeStream(peer.stream, samples.data(), static_cast<int>(samples.size_bytes()));
+        peer.playbackBuffer.clear();
     }
     bool open_capture() {
         if (!load_sdl()) return false;
@@ -190,7 +222,12 @@ struct VoiceChat::Impl {
 };
 
 VoiceChat::VoiceChat() : impl_(std::make_unique<Impl>()) {}
-VoiceChat::~VoiceChat() { stop(); }
+VoiceChat::~VoiceChat() {
+    stop();
+#if defined(DUSKLIGHT_ONLINE_VOICE)
+    if (impl_->playbackDevice != 0) impl_->closeDevice(impl_->playbackDevice);
+#endif
+}
 
 std::vector<std::string> VoiceChat::input_devices() {
     std::vector<std::string> result;
@@ -287,36 +324,26 @@ void VoiceChat::receive(std::string_view peerId, uint32_t sequence,
         peer.decoder = opus_decoder_create(Impl::sampleRate, 1, &error);
         if (error != OPUS_OK || peer.decoder == nullptr) return;
     }
-    if (peer.stream == nullptr) {
-        const SDL_AudioSpec spec{SDL_AUDIO_S16, Impl::playbackChannels, Impl::sampleRate};
-        peer.stream = impl_->openStream(SDL_AUDIO_DEVICE_DEFAULT_PLAYBACK,
-                                         &spec, nullptr, nullptr);
-        if (peer.stream == nullptr || !impl_->pauseStream(peer.stream)) {
-            impl_->close_peer(peer); return;
-        }
+    if (peer.stream == nullptr && !impl_->open_peer_stream(peer)) {
+        impl_->close_peer(peer);
+        return;
     }
     const auto gapMs = peer.lastArrival == std::chrono::steady_clock::time_point{} ? 0 :
         std::chrono::duration_cast<std::chrono::milliseconds>(now - peer.lastArrival).count();
     if (peer.lastArrival != std::chrono::steady_clock::time_point{} &&
         now - peer.lastArrival > std::chrono::milliseconds(150)) {
-        impl_->clearStream(peer.stream);
-        impl_->pauseStream(peer.stream);
-        peer.playing = false;
+        impl_->reset_peer_buffer(peer);
         peer.prebufferFrames = std::min(peer.prebufferFrames + 1, 10);
     }
     peer.lastArrival = now;
-    constexpr int frameBytes = Impl::frameSamples * Impl::playbackChannels * sizeof(int16_t);
+    constexpr int frameBytes = Impl::playbackFrameSamples * sizeof(int16_t);
     const int queuedBefore = impl_->queued(peer.stream);
     if (peer.playing && queuedBefore == 0 && gapMs >= 60) {
-        impl_->clearStream(peer.stream);
-        impl_->pauseStream(peer.stream);
-        peer.playing = false;
+        impl_->reset_peer_buffer(peer);
         peer.prebufferFrames = std::min(peer.prebufferFrames + 1, 10);
     }
     if (queuedBefore > Impl::maxQueuedFrames * frameBytes) {
-        impl_->clearStream(peer.stream);
-        impl_->pauseStream(peer.stream);
-        peer.playing = false;
+        impl_->reset_peer_buffer(peer);
     }
     const float gain = std::clamp(proximityGain, 0.0f, 1.0f) *
                        (impl_->playerVolume / 100.0f) * impl_->masterGain;
@@ -326,7 +353,7 @@ void VoiceChat::receive(std::string_view peerId, uint32_t sequence,
     const float leftGain = std::cos(angle);
     const float rightGain = std::sin(angle);
     const auto queue_audio = [&](const int16_t* mono, int samples) {
-        std::array<int16_t, Impl::frameSamples * 2 * Impl::playbackChannels> stereo{};
+        std::array<int16_t, Impl::playbackFrameSamples * 2> stereo{};
         for (int i = 0; i < samples; ++i) {
             // Raise quiet microphones before Master Volume while smoothly
             // limiting peaks so the fixed boost does not hard-clip speech.
@@ -337,8 +364,7 @@ void VoiceChat::receive(std::string_view peerId, uint32_t sequence,
             stereo[i * 2 + 1] = static_cast<int16_t>(std::clamp(
                 int(std::lround(boosted * rightGain)), -32768, 32767));
         }
-        impl_->writeStream(peer.stream, stereo.data(),
-                           samples * Impl::playbackChannels * int(sizeof(int16_t)));
+        impl_->queue_peer_audio(peer, std::span(stereo).first(samples * Impl::playbackChannels));
     };
     if (peer.sequence != 0 && sequence > peer.sequence + 1) {
         const uint32_t missing = sequence - peer.sequence - 1;
@@ -361,9 +387,6 @@ void VoiceChat::receive(std::string_view peerId, uint32_t sequence,
     }
     if (std::sqrt(energy / samples) >= Impl::speakingRms) peer.lastSpeech = now;
     queue_audio(pcm.data(), samples);
-    if (!peer.playing && impl_->queued(peer.stream) >= peer.prebufferFrames * frameBytes) {
-        peer.playing = impl_->resumeStream(peer.stream);
-    }
 #else
     (void)peerId; (void)sequence; (void)encoded; (void)proximityGain; (void)pan;
 #endif
