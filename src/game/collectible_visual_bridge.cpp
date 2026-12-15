@@ -1,5 +1,6 @@
 #include "dusklight_online/game/collectible_visual_bridge.hpp"
 
+#include <bit>
 #include <unordered_set>
 
 #include "d/dolzel.h"
@@ -52,9 +53,14 @@
 #include "d/d_tresure.h"
 #include "f_op/f_op_actor_mng.h"
 #include "f_pc/f_pc_name.h"
+#include "mods/svc/hook.hpp"
 
 namespace dusklight_online::game {
 namespace {
+
+#if defined(_WIN32)
+DEFINE_HOOK(&daTbox_c::actionWait, ChestWaitTarget);
+#endif
 
 std::unordered_set<fpc_ProcID> sOpeningTboxes;
 
@@ -608,6 +614,15 @@ void repair_tbox_visual(int flag, bool animate = false) {
     if (tbox == nullptr || tbox->eventInfo.checkCommandDemoAccrpt()) return;
     const auto id = fopAcM_GetID(tbox);
     if (sOpeningTboxes.contains(id)) return;
+#if defined(_WIN32)
+    // Resolve the game entry point without installing a hook. A chest can
+    // outlive Online, so it cannot retain this DLL's import thunk.
+    const auto hostWait = ChestWaitTarget::resolved_target();
+    if (hostWait == nullptr) return;
+    const auto waitAction = std::bit_cast<daTbox_actionFn>(hostWait);
+#else
+    const auto waitAction = &daTbox_c::actionWait;
+#endif
     if (tbox->mpAnm != nullptr) {
         if (animate && tbox->mpAnm->getFrame() < tbox->mpAnm->getEndFrame()) {
             tbox->mpAnm->setPlaySpeed(1.0f);
@@ -616,7 +631,7 @@ void repair_tbox_visual(int flag, bool animate = false) {
             tbox->mpAnm->setFrame(tbox->mpAnm->getEndFrame());
         }
     }
-    tbox->setAction(&daTbox_c::actionWait);
+    tbox->setAction(waitAction);
     tbox->setDzb();
     dTres_c::offStatus(0, flag, 1);
 }
