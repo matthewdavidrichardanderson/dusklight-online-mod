@@ -28,7 +28,7 @@ jobs:
           - platform: macos-x86_64
             runner: macos-15-intel
             cmake_args: -DCMAKE_OSX_ARCHITECTURES=x86_64
-          # Mobile builds are paused; uncomment these entries to restore them.
+          # iOS only loads native mods bundled and signed with the app.
           # - platform: ios-arm64
           #   runner: macos-latest
           #   cmake_args: >-
@@ -41,9 +41,9 @@ jobs:
           - platform: windows-arm64
             runner: windows-latest
             msvc_arch: amd64_arm64
-          # - platform: android-aarch64
-          #   runner: ubuntu-latest
-          #   android_ndk: "29.0.14206865"
+          - platform: android-aarch64
+            runner: ubuntu-latest
+            android_ndk: "29.0.14206865"
 
     steps:
       - uses: actions/checkout@v7
