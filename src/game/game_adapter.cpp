@@ -130,6 +130,7 @@ DEFINE_HOOK(&daArrow_c::atHitCallBack, BombArrowPvpHitHook);
 DEFINE_HOOK(&daAlink_c::checkEnemyGroup, RemoteEnemyGroupHook);
 DEFINE_HOOK(&daAlink_c::searchWolfLockEnemy, RemoteWolfLockHook);
 DEFINE_HOOK(&daAlink_c::setAtnList, RemoteAttentionMarkHook);
+DEFINE_HOOK(&daAlink_c::setMagicArmorBrk, MagicArmorBrkHook);
 DEFINE_HOOK(&fpcLnIt_Queue, SafeLineQueueHook);
 DEFINE_HOOK(&fpcDt_ToQueue, DeleteTagRepairHook);
 DEFINE_HOOK(&JPABaseEmitter::deleteAllParticle, NullParticleDeleteHook);
@@ -389,6 +390,11 @@ void remote_attention_mark_post(ModContext*, void* args, void*, void*) {
     if (link != nullptr && is_remote_link_actor(link->mTargetedActor)) {
         link->mZ2Link.setMarkState(3);
     }
+}
+
+// A synced save can equip Magic Armor before this Link has loaded its model.
+HookAction magic_armor_brk_pre(ModContext*, void*, void*, void*) {
+    return dComIfG_getObjectResInfo("Mmdl") == nullptr ? HOOK_SKIP_ORIGINAL : HOOK_CONTINUE;
 }
 
 int safe_line_method_call(create_tag_class* createTag, method_filter* filter) {
@@ -2586,6 +2592,7 @@ ModResult GameAdapter::initialize_hooks(ModError* error) {
         mods::hook::add_pre<RemoteEnemyGroupHook>(&remote_enemy_group_pre) != MOD_OK ||
         mods::hook::add_pre<RemoteWolfLockHook>(&remote_wolf_lock_pre) != MOD_OK ||
         mods::hook::add_post<RemoteAttentionMarkHook>(&remote_attention_mark_post) != MOD_OK ||
+        mods::hook::add_pre<MagicArmorBrkHook>(&magic_armor_brk_pre) != MOD_OK ||
         mods::hook::add_pre<SafeLineQueueHook>(&safe_line_queue_pre) != MOD_OK ||
         mods::hook::add_pre<DeleteTagRepairHook>(&delete_tag_repair_pre) != MOD_OK ||
         mods::hook::add_pre<NullParticleDeleteHook>(&null_particle_delete_pre) != MOD_OK ||
@@ -2725,6 +2732,7 @@ void GameAdapter::shutdown_hooks() {
     mods::hook::uninstall<PvpDamageVectorHook>();
     mods::hook::uninstall<BombArrowPvpHitHook>();
     mods::hook::uninstall<RemoteAttentionMarkHook>();
+    mods::hook::uninstall<MagicArmorBrkHook>();
     mods::hook::uninstall<RemoteWolfLockHook>();
     mods::hook::uninstall<RemoteEnemyGroupHook>();
     mods::hook::uninstall<NullParticleDeleteHook>();
