@@ -326,6 +326,7 @@ std::vector<int> sTradeItemPreviousStack;
 std::vector<int> sPoePickupPrevious;
 std::vector<bool> sItemFirstWasOwnedOffStack;
 std::vector<int> sStageKeyPreviousCounts;
+bool sPreserveEscortKeysForWarp = false;
 struct PendingMeterKeyMutation {
     bool publish = false;
     int stage = -1;
@@ -1607,19 +1608,21 @@ void letter_get_set_post(ModContext*, void* args, void*, void*) {
 
 HookAction stage_key_num_set_pre(ModContext*, void* args, void*, void*) {
     const int stage = mods::arg<int>(args, 0);
+    if (sPreserveEscortKeysForWarp && stage == 6) return HOOK_SKIP_ORIGINAL;
     sStageKeyPreviousCounts.push_back(
         valid_stage(stage) ? stage_bits(stage).getKeyNum() : -1);
     return HOOK_CONTINUE;
 }
 
 void stage_key_num_set_post(ModContext*, void* args, void*, void*) {
+    const int stage = mods::arg<int>(args, 0);
+    if (sPreserveEscortKeysForWarp && stage == 6) return;
     int previous = -1;
     if (!sStageKeyPreviousCounts.empty()) {
         previous = sStageKeyPreviousCounts.back();
         sStageKeyPreviousCounts.pop_back();
     }
     if (sActiveAdapter == nullptr || sActiveAdapter->applying_remote()) return;
-    const int stage = mods::arg<int>(args, 0);
     const int count = mods::arg<u8>(args, 1);
     if (previous < 0 || stage != current_stage_table() || !valid_stage(stage) ||
         count < 0 || count > 99 ||
@@ -3005,6 +3008,7 @@ void GameAdapter::notify_local_save_reset() {
     handledProgressionCues_.clear();
     manualSyncState_ = ManualSyncState::None;
     manualSyncFlagsOnly_ = false;
+    manualSyncWarpOnly_ = false;
     manualSyncRequestedFromTitle_ = false;
     manualSyncPeerId_.clear();
     manualSyncRequestId_ = 0;
@@ -3294,6 +3298,12 @@ bool GameAdapter::request_manual_sync(std::string_view peerId, bool flagsOnly,
     return request_manual_sync_impl(peerId, flagsOnly, {}, error);
 }
 
+bool GameAdapter::request_manual_warp(std::string_view peerId, std::string* error) {
+    if (!request_manual_sync_impl(peerId, false, {}, error)) return false;
+    manualSyncWarpOnly_ = true;
+    return true;
+}
+
 bool GameAdapter::request_manual_sync_impl(std::string_view peerId, bool flagsOnly,
                                            std::string_view cueKey,
                                            std::string* error, bool trackStatus) {
@@ -3334,6 +3344,7 @@ bool GameAdapter::request_manual_sync_impl(std::string_view peerId, bool flagsOn
     if (trackStatus) {
         manualSyncState_ = ManualSyncState::Waiting;
         manualSyncFlagsOnly_ = flagsOnly;
+        manualSyncWarpOnly_ = false;
         manualSyncRequestedFromTitle_ = atTitle;
         manualSyncPeerId_ = target;
         manualSyncRequestId_ = requestId;
@@ -3643,6 +3654,7 @@ void GameAdapter::clear_disabled_sync_flags_state() {
     pendingSyncReplies_.clear();
     if (manualSyncState_ == ManualSyncState::Waiting) manualSyncState_ = ManualSyncState::Failed;
     manualSyncFlagsOnly_ = false;
+    manualSyncWarpOnly_ = false;
     manualSyncRequestedFromTitle_ = false;
     manualSyncPeerId_.clear();
     manualSyncRequestId_ = 0;
@@ -5194,6 +5206,7 @@ void GameAdapter::reset_session() {
     pendingSyncReplies_.clear();
     manualSyncState_ = ManualSyncState::None;
     manualSyncFlagsOnly_ = false;
+    manualSyncWarpOnly_ = false;
     manualSyncRequestedFromTitle_ = false;
     manualSyncPeerId_.clear();
     manualSyncRequestId_ = 0;
@@ -5209,8 +5222,10 @@ std::string GameAdapter::manual_sync_status_text() const {
     switch (manualSyncState_) {
     case ManualSyncState::Waiting:
         return std::string("waiting for ") +
-            (manualSyncFlagsOnly_ ? "flags from " : "sync from ") + manualSyncPeerId_;
+            (manualSyncWarpOnly_ ? "warp from " : manualSyncFlagsOnly_ ? "flags from " : "sync from ") +
+            manualSyncPeerId_;
     case ManualSyncState::Succeeded:
+        if (manualSyncWarpOnly_) return "warp started";
         return manualSyncFlagsOnly_ ? "flags sync applied" : "sync-and-warp applied";
     case ManualSyncState::Failed:
         return "sync request timed out or peer disconnected";
@@ -6809,7 +6824,7 @@ std::string GameAdapter::encode_manual_full_state() {
     return base64_encode(compressed);
 }
 
-bool GameAdapter::apply_manual_full_state(const std::string& encoded, bool flagsOnly,
+bool GameAdapter::apply_manual_full_state(const std::string& encoded, bool flagsOnly, bool warpOnly,
                                           std::string_view peerId) {
     if (manualTransitionActive_ || manualReloadPending_ || !pendingManualInfo_.empty() ||
         !pendingManualFlagsSave_.empty()) return false;
@@ -6829,7 +6844,7 @@ bool GameAdapter::apply_manual_full_state(const std::string& encoded, bool flags
         packet.layer < -1 || packet.layer >= 15 || packet.startPoint < -4 ||
         packet.startPoint > 255) return false;
 
-    const bool expectedCueReply = !flagsOnly && !awaitingManualSyncCueKey_.empty() &&
+    const bool expectedCueReply = !warpOnly && !flagsOnly && !awaitingManualSyncCueKey_.empty() &&
         awaitingManualSyncPeerId_ == peerId;
     if (expectedCueReply) {
         if (const ProgressionCueDescriptor* descriptor =
@@ -6850,6 +6865,32 @@ bool GameAdapter::apply_manual_full_state(const std::string& encoded, bool flags
 
     dSv_info_c peerInfo{};
     std::memcpy(&peerInfo, raw.data() + sizeof(packet), sizeof(peerInfo));
+    const s16 spawnPoint = packet.startPoint == -4 ? -1 : packet.startPoint;
+    const auto startWarp = [&] {
+        manualTransitionActive_ = true;
+        svc_log->info(mod_ctx,
+            ("Manual sync warp starting stage=" + std::string(packet.stageName) +
+             " room=" + std::to_string(packet.roomNo)).c_str());
+        if (spawnPoint == -1) {
+            dComIfGs_setRestartRoomParam(
+                daPy_py_c::setParamData(packet.roomNo, 0, kManualSyncDefaultStartEvent, 0));
+        }
+        dComIfGp_setNextStage(packet.stageName, spawnPoint, packet.roomNo, packet.layer,
+                              0.0f, 0, 1, 0, 0, 1, 3);
+    };
+    if (warpOnly) {
+        if (spawnPoint == -1) {
+            const auto& destination = peerInfo.getRestart();
+            const auto& pos = destination.getRoomPos();
+            if (!std::isfinite(pos.x) || !std::isfinite(pos.y) || !std::isfinite(pos.z)) return false;
+            dComIfGs_setRestartRoom(pos, destination.getRoomAngleY(), packet.roomNo);
+        }
+        // The native transition resets the escort's key count on stage changes.
+        RemoteApplicationGuard preserveKeys(sPreserveEscortKeysForWarp);
+        if (manualSyncRequestedFromTitle_) ToggleAutoSaveHook::trampoline(false);
+        startWarp();
+        return true;
+    }
     int currentStage = -1;
     if (flagsOnly) {
         if (!stage_ready() || opening_or_title_active()) return false;
@@ -6917,17 +6958,7 @@ bool GameAdapter::apply_manual_full_state(const std::string& encoded, bool flags
     pendingManualInfo_.resize(sizeof(dSv_info_c));
     std::memcpy(pendingManualInfo_.data(), &g_dComIfG_gameInfo.info, sizeof(dSv_info_c));
     pendingManualVibration_ = vibration;
-    manualTransitionActive_ = true;
-    const s16 spawnPoint = packet.startPoint == -4 ? -1 : packet.startPoint;
-    svc_log->info(mod_ctx,
-        ("Manual sync warp starting stage=" + std::string(packet.stageName) +
-         " room=" + std::to_string(packet.roomNo)).c_str());
-    if (spawnPoint == -1) {
-        dComIfGs_setRestartRoomParam(
-            daPy_py_c::setParamData(packet.roomNo, 0, kManualSyncDefaultStartEvent, 0));
-    }
-    dComIfGp_setNextStage(packet.stageName, spawnPoint, packet.roomNo, packet.layer,
-                          0.0f, 0, 1, 0, 0, 1, 3);
+    startWarp();
     return true;
 }
 
@@ -6974,9 +7005,11 @@ void GameAdapter::tick_manual_transition() {
         daPy_py_c::forceRestartRoom(0, 5, 0xC9);
         return;
     }
-    if ((pendingManualInfo_.empty() && pendingManualFlagsSave_.empty()) ||
-        !engine_stage_ready() ||
-        opening_or_title_active()) return;
+    if (!manualTransitionActive_ || !engine_stage_ready() || opening_or_title_active()) return;
+    if (pendingManualInfo_.empty() && pendingManualFlagsSave_.empty()) {
+        manualTransitionActive_ = false;
+        return;
+    }
     RemoteApplicationGuard applying(applyingRemote_);
     if (!pendingManualInfo_.empty()) {
         if (pendingManualInfo_.size() != sizeof(dSv_info_c)) {
@@ -7026,7 +7059,10 @@ ApplyResult GameAdapter::apply_save_snapshot(const RoutedMessage& routed) {
                  std::to_string(requestId) + " peer=" + routed.peerId).c_str());
             return ApplyResult::IgnoredByPolicy;
         }
-        const bool flagsOnly = message.value("manual_sync_mode", "warp") == "flags";
+        const bool trackedReply = manualSyncState_ == ManualSyncState::Waiting &&
+            manualSyncPeerId_ == routed.peerId && manualSyncRequestId_ == requestId;
+        const bool warpOnly = trackedReply && manualSyncWarpOnly_;
+        const bool flagsOnly = !warpOnly && message.value("manual_sync_mode", "warp") == "flags";
         const bool titleWarp = !flagsOnly && manualSyncRequestedFromTitle_ &&
                                fpcM_SearchByName(fpcNm_TITLE_e) != nullptr;
         if (fpcM_SearchByName(fpcNm_GAMEOVER_e) != nullptr ||
@@ -7037,10 +7073,10 @@ ApplyResult GameAdapter::apply_save_snapshot(const RoutedMessage& routed) {
         // have no safe ownership model and are deliberately not accepted.
         const auto ooccooProgress = message.contains("ooccoo_state") ?
             ooccoo::decode(message["ooccoo_state"]) : std::nullopt;
-        if (!ooccooProgress) return reject("manual sync requires Ooccoo protocol version 2");
+        if (!warpOnly && !ooccooProgress) return reject("manual sync requires Ooccoo protocol version 2");
         const bool applied = apply_manual_full_state(
-            message.value("full_state", std::string()), flagsOnly, routed.peerId);
-        if (applied) {
+            message.value("full_state", std::string()), flagsOnly, warpOnly, routed.peerId);
+        if (applied && !warpOnly) {
             replace_bottle_source_state(message);
             ooccooState_.restore(*ooccooProgress, 0,
                 !flagsOnly && ooccoo::entitlements(*ooccooProgress) != 0);
@@ -7048,15 +7084,14 @@ ApplyResult GameAdapter::apply_save_snapshot(const RoutedMessage& routed) {
             ooccooCatchupPending_ = true;
             ooccooReplyPending_ = false;
         }
-        if (manualSyncState_ == ManualSyncState::Waiting &&
-            manualSyncPeerId_ == routed.peerId && manualSyncRequestId_ == requestId) {
+        if (trackedReply) {
             manualSyncState_ = applied ? ManualSyncState::Succeeded : ManualSyncState::Failed;
             manualSyncRequestedFromTitle_ = false;
         }
         svc_log->info(mod_ctx,
             ("Manual sync reply id=" + std::to_string(requestId) +
              " peer=" + routed.peerId +
-             " mode=" + (flagsOnly ? "flags" : "warp") +
+             " mode=" + (warpOnly ? "warp-only" : flagsOnly ? "flags" : "warp") +
              " result=" + (applied ? "applied" : "rejected")).c_str());
         return applied ? ApplyResult::Applied : reject("manual sync state rejected");
     }

@@ -49,6 +49,7 @@ public:
     void suppress_progression_prompts(bool suppress);
     void publish_local(nlohmann::json message);
     bool request_manual_sync(std::string_view peerId, bool flagsOnly, std::string* error = nullptr);
+    bool request_manual_warp(std::string_view peerId, std::string* error = nullptr);
     [[nodiscard]] bool applying_remote() const;
     [[nodiscard]] bool randomizer_active() const;
     [[nodiscard]] bool ooccoo_sync_active() const;
@@ -290,6 +291,7 @@ private:
     enum class ManualSyncState : uint8_t { None, Waiting, Succeeded, Failed };
     ManualSyncState manualSyncState_ = ManualSyncState::None;
     bool manualSyncFlagsOnly_ = false;
+    bool manualSyncWarpOnly_ = false;
     bool manualSyncRequestedFromTitle_ = false;
     std::string manualSyncPeerId_;
     uint64_t manualSyncRequestId_ = 0;
@@ -320,7 +322,7 @@ private:
     void send_snapshot_to(std::string_view peerId = {}, bool manual = false,
                           bool flagsOnly = false, uint64_t requestId = 0);
     std::string encode_manual_full_state();
-    bool apply_manual_full_state(const std::string& encoded, bool flagsOnly,
+    bool apply_manual_full_state(const std::string& encoded, bool flagsOnly, bool warpOnly,
                                  std::string_view peerId);
     void tick_manual_transition();
     void update_pending_sync_replies();
