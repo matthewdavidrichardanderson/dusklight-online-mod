@@ -60,6 +60,7 @@ struct SemanticMidnaPose {
     struct LockTarget {
         uint32_t id = 0;
         std::array<float, 3> offset{};
+        bool human = false;
     };
     std::array<LockTarget, 10> locks{};
     uint8_t lockCount = 0;

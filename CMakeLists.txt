@@ -182,10 +182,29 @@ set(DUSKLIGHT_ONLINE_GENERATED_INCLUDE_DIR "${CMAKE_CURRENT_BINARY_DIR}/generate
 set(DUSKLIGHT_ONLINE_GENERATED_SOURCE_DIR "${CMAKE_CURRENT_BINARY_DIR}/generated/src")
 file(MAKE_DIRECTORY "${DUSKLIGHT_ONLINE_GENERATED_INCLUDE_DIR}/d/actor")
 file(MAKE_DIRECTORY "${DUSKLIGHT_ONLINE_GENERATED_SOURCE_DIR}")
-configure_file(
+file(READ
     "${DUSKLIGHT_REMOTE_LINK_SOURCE_ROOT}/include/d/actor/d_a_remote_link.h"
-    "${DUSKLIGHT_ONLINE_GENERATED_INCLUDE_DIR}/d/actor/d_a_remote_link.h"
-    COPYONLY
+    DUSKLIGHT_ONLINE_REMOTE_LINK_HEADER
+)
+set(DUSKLIGHT_ONLINE_REMOTE_BIND_HEADER_LINE "    bool getNameLabelPosition(cXyz* o_pos) const;")
+string(FIND "${DUSKLIGHT_ONLINE_REMOTE_LINK_HEADER}"
+    "${DUSKLIGHT_ONLINE_REMOTE_BIND_HEADER_LINE}" DUSKLIGHT_ONLINE_REMOTE_BIND_HEADER_OFFSET)
+if (DUSKLIGHT_ONLINE_REMOTE_BIND_HEADER_OFFSET EQUAL -1)
+    message(FATAL_ERROR "Pinned Remote Link position declarations changed")
+endif ()
+string(REPLACE
+    "${DUSKLIGHT_ONLINE_REMOTE_BIND_HEADER_LINE}"
+    "${DUSKLIGHT_ONLINE_REMOTE_BIND_HEADER_LINE}
+    cXyz getMidnaBindPosition() const;
+    bool isWolfForm() const { return mVisualState.form == FORM_WOLF; }
+    static cXyz getMidnaBindScale(bool human);"
+    DUSKLIGHT_ONLINE_REMOTE_LINK_HEADER
+    "${DUSKLIGHT_ONLINE_REMOTE_LINK_HEADER}"
+)
+file(CONFIGURE
+    OUTPUT "${DUSKLIGHT_ONLINE_GENERATED_INCLUDE_DIR}/d/actor/d_a_remote_link.h"
+    CONTENT "${DUSKLIGHT_ONLINE_REMOTE_LINK_HEADER}"
+    @ONLY
 )
 set(DUSKLIGHT_ONLINE_GENERATED_RES_DIR "${CMAKE_CURRENT_BINARY_DIR}/generated/res")
 file(MAKE_DIRECTORY "${DUSKLIGHT_ONLINE_GENERATED_RES_DIR}")
@@ -298,6 +317,21 @@ endif ()
 string(REPLACE
     "${DUSKLIGHT_ONLINE_REMOTE_EMOTE_CALL}"
     "    dusklight_online::game::emotes::apply_body(this, mpBodyModel);\n${DUSKLIGHT_ONLINE_REMOTE_EMOTE_CALL}"
+    DUSKLIGHT_ONLINE_REMOTE_LINK_SOURCE
+    "${DUSKLIGHT_ONLINE_REMOTE_LINK_SOURCE}"
+)
+# Use the same torso anchor for local charges and synchronized charges.
+set(DUSKLIGHT_ONLINE_REMOTE_BIND_CALL "cXyz effectPos = eyePos;
+    cXyz effectScale(1.0f, 1.0f, 1.0f);")
+string(FIND "${DUSKLIGHT_ONLINE_REMOTE_LINK_SOURCE}"
+    "${DUSKLIGHT_ONLINE_REMOTE_BIND_CALL}" DUSKLIGHT_ONLINE_REMOTE_BIND_OFFSET)
+if (DUSKLIGHT_ONLINE_REMOTE_BIND_OFFSET EQUAL -1)
+    message(FATAL_ERROR "Pinned Remote Link Midna bind call site changed")
+endif ()
+string(REPLACE
+    "${DUSKLIGHT_ONLINE_REMOTE_BIND_CALL}"
+    "cXyz effectPos = getMidnaBindPosition();
+    const cXyz effectScale = getMidnaBindScale(!isWolfForm());"
     DUSKLIGHT_ONLINE_REMOTE_LINK_SOURCE
     "${DUSKLIGHT_ONLINE_REMOTE_LINK_SOURCE}"
 )

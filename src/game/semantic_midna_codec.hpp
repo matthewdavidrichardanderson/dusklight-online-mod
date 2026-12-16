@@ -153,10 +153,13 @@ inline nlohmann::json encode_semantic_midna(const SemanticMidnaPose& pose) {
     if (pose.lockCount > 0) {
         if (pose.lockOrigin) state["lock_origin"] = *pose.lockOrigin;
         auto locks = nlohmann::json::array();
+        uint16_t humanLocks = 0;
         for (size_t i = 0; i < pose.lockCount; ++i) {
             locks.push_back({pose.locks[i].id, pose.locks[i].offset});
+            if (pose.locks[i].human) humanLocks |= 1u << i;
         }
         state["locks"] = std::move(locks);
+        if (humanLocks != 0) state["human_locks"] = humanLocks;
     }
     return state;
 }
@@ -308,13 +311,17 @@ inline std::optional<SemanticMidnaPose> decode_semantic_midna(const nlohmann::js
     std::array<float, 3> lockOrigin;
     if (read_midna_array(field("lock_origin"), lockOrigin, -1000000, 1000000)) pose.lockOrigin = lockOrigin;
     if (locks.is_array() && locks.size() <= pose.locks.size()) {
-        for (const auto& lock : locks) {
+        uint16_t humanLocks = 0;
+        read_midna_number(field("human_locks"), humanLocks, 0, (1u << locks.size()) - 1);
+        for (size_t i = 0; i < locks.size(); ++i) {
+            const auto& lock = locks[i];
             SemanticMidnaPose::LockTarget target;
             if (!lock.is_array() || lock.size() != 2 ||
                 !read_midna_number(lock[0], target.id, 0, UINT32_MAX - 1) ||
                 !read_midna_array(lock[1], target.offset, -8192, 8192)) {
                 continue;
             }
+            target.human = (humanLocks & (1u << i)) != 0;
             const auto sameTarget = [&target](const auto& existing) { return existing.id == target.id; };
             if (std::none_of(pose.locks.begin(), pose.locks.begin() + pose.lockCount, sameTarget)) {
                 pose.locks[pose.lockCount++] = target;

@@ -611,11 +611,12 @@ void capture_semantic_midna(nlohmann::json& state, daAlink_c& link) {
                 std::string player;
                 if (!dusk::multiplayer::get_remote_link_dummy_peer_id_for_actor(target, &player)) continue;
                 const auto id = static_cast<u32>(fopAcM_GetID(target));
-                const auto offset = relative_position(target->eyePos, link.current.pos);
+                const auto* remoteLink = static_cast<daRemoteLink_c*>(target);
+                const auto offset = relative_position(remoteLink->getMidnaBindPosition(), link.current.pos);
                 const auto sameTarget = [id](const auto& lock) { return lock.id == id; };
                 if (id != kNoLockTarget &&
                     std::none_of(pose.locks.begin(), pose.locks.begin() + pose.lockCount, sameTarget)) {
-                    pose.locks[pose.lockCount++] = {id, offset};
+                    pose.locks[pose.lockCount++] = {id, offset, !remoteLink->isWolfForm()};
                 }
             }
         }
@@ -628,6 +629,29 @@ void capture_semantic_midna(nlohmann::json& state, daAlink_c& link) {
 }
 
 } // namespace dusklight_online::game
+
+cXyz daRemoteLink_c::getMidnaBindPosition() const {
+    // Both forms use joint 2 for body effects. Joint 4 tracks the neck.
+    constexpr u16 torsoJoint = 2;
+    if (mpBodyModel != nullptr && mpBodyModel->getModelData() != nullptr &&
+        mpBodyModel->getModelData()->getJointNum() > torsoJoint) {
+        MtxP torso = mpBodyModel->getAnmMtx(torsoJoint);
+        Mtx interpolated;
+        if (dusk::frame_interp::lookup_replacement(torso, interpolated)) {
+            torso = interpolated;
+        }
+        return cXyz(torso[0][3], torso[1][3], torso[2][3]);
+    }
+
+    cXyz position = current.pos;
+    position.y += mVisualState.form == FORM_WOLF ? 38.0f : 60.0f;
+    return position;
+}
+
+cXyz daRemoteLink_c::getMidnaBindScale(bool human) {
+    const float width = human ? 0.75f : 1.0f;
+    return cXyz(width, 1.0f, width);
+}
 
 void daRemoteLink_c::setSemanticMidna(std::optional<SemanticMidnaPose> pose) {
     if (mSemanticMidnaPose && (!pose || mSemanticMidnaPose->form != pose->form)) {
@@ -906,7 +930,6 @@ void daRemoteLink_c::updateSemanticMidnaEffects() {
     const bool twilight = pose.chargePalette.value_or(dKy_darkworld_check() ? 1 : 0) != 0;
     GXColor primary = twilight ? GXColor{255, 100, 120, 0} : GXColor{255, 120, 0, 0};
     GXColor environment = twilight ? GXColor{60, 30, 30, 0} : GXColor{90, 45, 45, 0};
-    cXyz scale(1.0f, 1.0f, 1.0f);
     const s8 room = fopAcM_GetRoomNo(this);
     constexpr std::array<u16, 3> effects{0x29D, 0x29E, 0x29F};
     for (auto lock = pose.locks.begin(); lock != end; ++lock) {
@@ -915,6 +938,7 @@ void daRemoteLink_c::updateSemanticMidnaEffects() {
         const cXyz origin = pose.lockOrigin ? cXyz((*pose.lockOrigin)[0], (*pose.lockOrigin)[1],
                                                    (*pose.lockOrigin)[2]) : current.pos;
         cXyz position = offset_position(origin, lock->offset);
+        const cXyz scale = getMidnaBindScale(lock->human);
         if (bind == mSemanticMidnaBinds.end()) {
             bind = std::find_if(mSemanticMidnaBinds.begin(), mSemanticMidnaBinds.end(),
                                 [](const auto& item) { return item.target == kNoLockTarget; });
