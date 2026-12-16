@@ -2101,9 +2101,8 @@ ModResult OnlineApp::build_sync_tab(ModContext*, UiWindowHandle, UiElementHandle
         left, "Sync and warp", &OnlineApp::manual_sync_warp_pressed, &app,
         &OnlineApp::manual_sync_unavailable);
     app.manualWarpOnlyButton_ = add_button(
-        left, "Warp only", &OnlineApp::manual_warp_only_pressed, &app,
-        &OnlineApp::manual_sync_unavailable, nullptr, nullptr, nullptr,
-        "<p>Travel to the selected player's destination without syncing progression.</p>");
+        left, "Warp", &OnlineApp::manual_warp_only_pressed, &app,
+        &OnlineApp::manual_sync_unavailable);
     add_button(left, "Refresh player list", &OnlineApp::refresh_sync_peers_pressed, &app);
     app.set_manual_sync_pending_visual(app.manualSyncCooldownTicks_ > 0);
 
