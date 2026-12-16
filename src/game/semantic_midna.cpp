@@ -544,6 +544,7 @@ void capture_semantic_midna(nlohmann::json& state, daAlink_c& link) {
         GXColorS10 color = midna->field_0x6e0;
         GXColor konst = midna->field_0x6e8;
         if (midna->field_0x668 != nullptr) {
+            pose.hairColorEffect = SemanticMidnaPose::HairColorEffect::Animated;
             midna->field_0x668->getTevColorReg(0, &color);
             midna->field_0x668->getTevKonstReg(0, &konst);
         }
@@ -556,10 +557,8 @@ void capture_semantic_midna(nlohmann::json& state, daAlink_c& link) {
         } else if (link.getIceDamageWaitTimer() != 0 || link.checkFreezeDamage()) {
             pose.lightTint = {link.tevStr.TevColor.r, link.tevStr.TevColor.g, link.tevStr.TevColor.b};
             if (midna->field_0x668 == nullptr) {
-                const bool twilight = dKy_darkworld_check();
-                pose.hairColors = {(*pose.lightTint)[0], (*pose.lightTint)[1], (*pose.lightTint)[2],
-                    static_cast<s16>(twilight ? 180 : 255), static_cast<s16>(twilight ? 135 : 220),
-                    0, 0, 195, static_cast<s16>(twilight ? 195 : 235)};
+                pose.hairColorEffect = SemanticMidnaPose::HairColorEffect::Frozen;
+                pose.hairColors = midna_hair_colors(pose, dKy_darkworld_check());
             }
         }
     } else if (midna->field_0x668 != nullptr) {
@@ -610,11 +609,12 @@ void capture_semantic_midna(nlohmann::json& state, daAlink_c& link) {
                 std::string player;
                 if (!dusk::multiplayer::get_remote_link_dummy_peer_id_for_actor(target, &player)) continue;
                 const auto id = static_cast<u32>(fopAcM_GetID(target));
-                const auto offset = relative_position(target->eyePos, link.current.pos);
+                const auto* remoteLink = static_cast<daRemoteLink_c*>(target);
+                const auto offset = relative_position(remoteLink->getMidnaBindPosition(), link.current.pos);
                 const auto sameTarget = [id](const auto& lock) { return lock.id == id; };
                 if (id != kNoLockTarget &&
                     std::none_of(pose.locks.begin(), pose.locks.begin() + pose.lockCount, sameTarget)) {
-                    pose.locks[pose.lockCount++] = {id, offset};
+                    pose.locks[pose.lockCount++] = {id, offset, !remoteLink->isWolfForm()};
                 }
             }
         }
@@ -627,6 +627,29 @@ void capture_semantic_midna(nlohmann::json& state, daAlink_c& link) {
 }
 
 } // namespace dusklight_online::game
+
+cXyz daRemoteLink_c::getMidnaBindPosition() const {
+    // Both forms use joint 2 for body effects. Joint 4 tracks the neck.
+    constexpr u16 torsoJoint = 2;
+    if (mpBodyModel != nullptr && mpBodyModel->getModelData() != nullptr &&
+        mpBodyModel->getModelData()->getJointNum() > torsoJoint) {
+        MtxP torso = mpBodyModel->getAnmMtx(torsoJoint);
+        Mtx interpolated;
+        if (dusk::frame_interp::lookup_replacement(torso, interpolated)) {
+            torso = interpolated;
+        }
+        return cXyz(torso[0][3], torso[1][3], torso[2][3]);
+    }
+
+    cXyz position = current.pos;
+    position.y += mVisualState.form == FORM_WOLF ? 38.0f : 60.0f;
+    return position;
+}
+
+cXyz daRemoteLink_c::getMidnaBindScale(bool human) {
+    const float width = human ? 0.75f : 1.0f;
+    return cXyz(width, 1.0f, width);
+}
 
 void daRemoteLink_c::setSemanticMidna(std::optional<SemanticMidnaPose> pose) {
     if (mSemanticMidnaPose && (!pose || mSemanticMidnaPose->form != pose->form)) {
@@ -902,10 +925,9 @@ void daRemoteLink_c::updateSemanticMidnaEffects() {
         }
     }
 
-    const bool twilight = pose.chargePalette.value_or(dKy_darkworld_check() ? 1 : 0) != 0;
+    const bool twilight = dKy_darkworld_check();
     GXColor primary = twilight ? GXColor{255, 100, 120, 0} : GXColor{255, 120, 0, 0};
     GXColor environment = twilight ? GXColor{60, 30, 30, 0} : GXColor{90, 45, 45, 0};
-    cXyz scale(1.0f, 1.0f, 1.0f);
     const s8 room = fopAcM_GetRoomNo(this);
     constexpr std::array<u16, 3> effects{0x29D, 0x29E, 0x29F};
     for (auto lock = pose.locks.begin(); lock != end; ++lock) {
@@ -914,6 +936,7 @@ void daRemoteLink_c::updateSemanticMidnaEffects() {
         const cXyz origin = pose.lockOrigin ? cXyz((*pose.lockOrigin)[0], (*pose.lockOrigin)[1],
                                                    (*pose.lockOrigin)[2]) : current.pos;
         cXyz position = offset_position(origin, lock->offset);
+        const cXyz scale = getMidnaBindScale(lock->human);
         if (bind == mSemanticMidnaBinds.end()) {
             bind = std::find_if(mSemanticMidnaBinds.begin(), mSemanticMidnaBinds.end(),
                                 [](const auto& item) { return item.target == kNoLockTarget; });
@@ -934,6 +957,7 @@ void daRemoteLink_c::drawSemanticMidna() {
     if (!mSemanticMidnaPose || mHasRemoteMatrices || mSemanticMidnaDriver == nullptr) return;
     const auto& pose = *mSemanticMidnaPose;
     const bool shadow = pose.form == SemanticMidnaPose::Form::Shadow;
+    const bool twilight = dKy_darkworld_check();
     auto* body = shadow ? mSemanticMidnaDriver : mSemanticMidnaBody;
     if (body == nullptr) return;
 
@@ -1117,14 +1141,15 @@ void daRemoteLink_c::drawSemanticMidna() {
     MTXMultVec(dComIfGd_getViewMtx(), &shadowAnchor, &shadowAnchor);
     shadowAnchor.z -= 200.0f;
     MTXMultVec(dComIfGd_getInvViewMtx(), &shadowAnchor, &shadowAnchor);
+    const auto hairColors = dusklight_online::game::midna_hair_colors(pose, twilight);
     const auto drawPart = [&](J3DModel* model, size_t packet) {
         if (model == nullptr) return;
         auto* data = model->getModelData();
         auto* tired = shadow ? nullptr : mSemanticMidnaTiredMaterials[packet];
         if (tired != nullptr && pose.tired) data->entryTevRegAnimator(tired);
         if (model != parts[kHairHand]) g_env_light.setLightTevColorType_MAJI(model, &light);
-        if (!shadow && pose.hairColors && (model == body || model == parts[kHairHand])) {
-            const auto& c = *pose.hairColors;
+        if (!shadow && (model == body || model == parts[kHairHand])) {
+            const auto& c = hairColors;
             const J3DGXColorS10 color(GXColorS10{c[0], c[1], c[2], 0});
             const J3DGXColor first(GXColor{static_cast<u8>(c[3]), static_cast<u8>(c[4]),
                                          static_cast<u8>(c[5]), 0});
@@ -1184,7 +1209,7 @@ void daRemoteLink_c::drawSemanticMidna() {
                                                               pose.lockTextureFrame));
         }
         if (mSemanticMidnaLockColor != nullptr) {
-            mSemanticMidnaLockColor->setFrame(pose.chargePalette.value_or(dKy_darkworld_check() ? 1 : 0));
+            mSemanticMidnaLockColor->setFrame(twilight ? 1.0f : 0.0f);
         }
         dComIfGd_setListMiddle();
         drawModel(mSemanticMidnaLockDome);

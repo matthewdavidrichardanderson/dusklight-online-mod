@@ -243,6 +243,11 @@ struct Transport::Impl {
     std::chrono::steady_clock::time_point cloudRecoveryStarted{}, cloudRetryAt{};
     static constexpr auto cloudRecoveryLimit = std::chrono::seconds(8);
     static constexpr auto cloudRelistRetry = std::chrono::seconds(5);
+    static constexpr auto cloudHandshakeLimit = std::chrono::seconds(12);
+    static constexpr std::array cloudReconnectDelays{
+        std::chrono::seconds(1), std::chrono::seconds(2), std::chrono::seconds(4)};
+    std::chrono::steady_clock::time_point cloudHandshakeDeadline{}, cloudReconnectAt{};
+    bool cloudIceErrorReported = false;
     struct CloudLinkAttempt {
         std::chrono::steady_clock::time_point started;
         uint32_t nextLogSecond = 3;
@@ -617,6 +622,8 @@ struct Transport::Impl {
         if (!cloudResumeToken.empty()) cloudRetireToken = cloudResumeToken;
         cloudResumeToken.clear(); cloudMeshKey.clear();
         cloudRecovering = cloudRecoveryOpening = false;
+        cloudHandshakeDeadline = cloudReconnectAt = {};
+        cloudIceErrorReported = false;
         cloudRelistSupported = false;
         status.cloudRoomUnavailable = false;
         rx.clear();
@@ -688,11 +695,12 @@ struct Transport::Impl {
     void fail(const std::string& reason, bool allowReconnect = true,
               bool preserveAcceptedEvents = true) {
         const bool wasActive = status.state != State::Disconnected || status.reconnecting;
-        const bool reconnect = sessionEstablished && automaticReconnect && allowReconnect;
-        const bool repeatCloudAttempt = status.mode == Mode::CloudRoom &&
-            status.reconnecting && !status.welcomed && reconnect;
-        if (wasActive && status.mode == Mode::CloudRoom) {
-            const auto now = std::chrono::steady_clock::now();
+        const bool cloud = status.mode == Mode::CloudRoom;
+        const bool wasCloudReconnecting = cloud && status.reconnecting && !status.welcomed;
+        const bool reconnect = sessionEstablished && automaticReconnect && allowReconnect &&
+            (!cloud || status.reconnectAttempt < cloudReconnectDelays.size());
+        const auto now = std::chrono::steady_clock::now();
+        if (wasActive && cloud) {
             const auto uptime = cloudJoinedAt == std::chrono::steady_clock::time_point{} ? 0 :
                 std::chrono::duration_cast<std::chrono::milliseconds>(now - cloudJoinedAt).count();
             emit(EventKind::Diagnostic, {}, "room_session_failed uptime_ms=" +
@@ -709,11 +717,18 @@ struct Transport::Impl {
         // into the departed session.
         reset_runtime(true, preserveAcceptedEvents);
         status.error = reason;
+        if (cloud && reconnect) {
+            cloudReconnectAt = now + cloudReconnectDelays[status.reconnectAttempt++];
+        } else if (wasCloudReconnecting) {
+            const auto attempts = status.reconnectAttempt;
+            status.error = "Reconnect failed after " + std::to_string(attempts) +
+                (attempts == 1 ? " attempt: " : " attempts: ") + reason;
+        }
         automaticReconnect = reconnect;
         status.enabled = reconnect;
         status.reconnecting = reconnect;
-        if (wasActive && !repeatCloudAttempt) {
-            emit(EventKind::Disconnected, {}, reason);
+        if (wasActive && !(wasCloudReconnecting && reconnect)) {
+            emit(EventKind::Disconnected, {}, status.error);
         }
     }
 
@@ -986,10 +1001,11 @@ struct Transport::Impl {
         }
         std::string error;
         if (!cloudChannel || !cloudChannel->open(cloudUrl, error)) {
-            fail(error.empty() ? "Cloudflare room connection could not open" : error, false);
+            fail(error.empty() ? "Cloudflare room connection could not open" : error);
             return false;
         }
         status.state = State::Connecting;
+        cloudHandshakeDeadline = std::chrono::steady_clock::now() + cloudHandshakeLimit;
         return true;
     }
 
@@ -2220,7 +2236,9 @@ struct Transport::Impl {
             }
             sessionEstablished = true;
             status.reconnecting = false;
+            status.reconnectAttempt = 0;
             if (status.mode == Mode::CloudRoom) {
+                cloudHandshakeDeadline = cloudReconnectAt = {};
                 cloudJoinedAt = std::chrono::steady_clock::now();
                 if (cloudDisconnectedAt) {
                     const auto downtime = std::chrono::duration_cast<std::chrono::milliseconds>(
@@ -2458,7 +2476,14 @@ struct Transport::Impl {
             else queue_primary({{"type", "pong"}});
         } else if (type == "error") {
             const std::string reason = message.value("error", "remote error");
-            if (!(status.mode == Mode::CloudRoom && status.reconnecting && reason == "room_recovering"))
+            if (status.mode == Mode::CloudRoom && status.welcomed && reason == "invalid_ice_signal") {
+                if (!cloudIceErrorReported) {
+                    cloudIceErrorReported = true;
+                    emit(EventKind::Diagnostic, {}, "room_ice_signal_rejected");
+                }
+                return;
+            }
+            if (!(status.mode == Mode::CloudRoom && status.reconnecting && !status.welcomed))
                 emit(EventKind::Error, {}, reason, message);
             if ((is_room_mode(status.mode) || status.mode == Mode::DirectJoin) && !status.welcomed) {
                 const bool recreate = reason == "lobby_not_found" && relayMayRecreateRoom;
@@ -2658,7 +2683,15 @@ struct Transport::Impl {
         }
         connections.poll();
         if (!pump_cloud_recovery()) return;
+        const auto now = std::chrono::steady_clock::now();
+        if (status.mode == Mode::CloudRoom && !status.welcomed &&
+            cloudHandshakeDeadline != std::chrono::steady_clock::time_point{} &&
+            now >= cloudHandshakeDeadline) {
+            fail("Cloudflare lobby handshake timed out");
+            return;
+        }
         if (status.state == State::Connected && status.mode != Mode::DirectHost &&
+            status.mode != Mode::CloudRoom &&
             !helloSent && challengeStartedAt != std::chrono::steady_clock::time_point{} &&
             std::chrono::steady_clock::now() - challengeStartedAt > std::chrono::seconds(12)) {
             fail("Authentication challenge timed out; host or room service needs updating", false);
@@ -2672,11 +2705,11 @@ struct Transport::Impl {
             }
         }
         if (status.state == State::Disconnected && automaticReconnect) {
-            if ((reconnectTicks++ % 30) == 0) {
+            if (status.mode == Mode::CloudRoom) {
+                if (now >= cloudReconnectAt) begin_cloud();
+            } else if ((reconnectTicks++ % 30) == 0) {
                 if (status.mode == Mode::DirectHost) {
                     begin_host();
-                } else if (status.mode == Mode::CloudRoom) {
-                    begin_cloud();
                 } else {
                     begin_connect();
                 }
@@ -2971,6 +3004,7 @@ bool Transport::start_cloud_room(const CloudRoomConfig& config,
     impl_->reset_runtime(false);
     impl_->status.enabled = true;
     impl_->status.mode = Mode::CloudRoom;
+    impl_->status.reconnectAttemptLimit = Impl::cloudReconnectDelays.size();
     impl_->status.name = config.name.empty() ? (config.createRoom ? "Host" : "Player") : config.name;
     impl_->status.room = config.room;
     impl_->status.host = server;

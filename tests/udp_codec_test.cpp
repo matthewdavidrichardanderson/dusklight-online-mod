@@ -49,6 +49,7 @@ int main() {
         midna.hairShape = 2;
         midna.chargePalette = 1;
         midna.hairColors = {255, 100, 120, 30, 0, 0, 0, 195, 195};
+        midna.hairColorEffect = game::SemanticMidnaPose::HairColorEffect::Animated;
         midna.lockRadius = 603.125f;
         midna.lockOrigin = {13000.5f, -20.25f, -15980.5f};
         midna.lockCount = static_cast<uint8_t>(midna.locks.size());
@@ -66,6 +67,8 @@ int main() {
             lock.id = next();
             for (auto& offset : lock.offset) offset = static_cast<float>(next() >> 8) / 4096.0f;
         }
+        midna.locks.front().human = true;
+        midna.locks.back().human = true;
         const nlohmann::json charge = {{"type", "semantic_midna"}, {"sequence", 8},
             {"stage", "F_SP103"}, {"room", 1}, {"layer", 1}, {"is_wolf", true},
             {"midna_visual_v2", game::encode_semantic_midna(midna)}};
@@ -75,9 +78,18 @@ int main() {
         decoded = decoder.accept(encoded.front().bytes);
         const auto actual = game::decode_semantic_midna(decoded.message);
         if (!actual || actual->morph != midna.morph || actual->hairColors != midna.hairColors ||
+            actual->hairColorEffect != midna.hairColorEffect ||
             actual->riderArms != midna.riderArms || actual->chargePalette != midna.chargePalette ||
             actual->lockOrigin != midna.lockOrigin || actual->lockCount != midna.lockCount) {
             fail("Midna morph factor or charge palette failed the wire round trip");
+        }
+        auto legacyCharge = decoded.message;
+        legacyCharge["midna_visual_v2"].erase("human_locks");
+        const auto legacy = game::decode_semantic_midna(legacyCharge);
+        if (!legacy) fail("Legacy Midna charge failed to decode");
+        for (size_t i = 0; i < midna.lockCount; ++i) {
+            if (actual->locks[i].human != midna.locks[i].human || legacy->locks[i].human)
+                fail("Midna charge target form did not round trip or default to full size");
         }
         midna.lockCount = 0;
         auto transition = charge;

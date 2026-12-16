@@ -35,6 +35,8 @@ struct Broker {
     bool resumeEnabled = false;
     bool relistEnabled = false;
     bool rejectResume = false;
+    bool failReconnects = false;
+    unsigned reconnectHellos = 0;
     std::map<std::string, json> suspended;
     json resumePatch = json::object();
     int kickRequests = 0;
@@ -134,6 +136,11 @@ public:
 void Broker::accept(Channel& channel, const json& message) {
     const auto type = message.value("type", "");
     if (type == "hello") {
+        if (failReconnects) {
+            if (++reconnectHellos > 1)
+                channel.push({{"type", "error"}, {"error", "room_recovering"}});
+            return;
+        }
         if (message.value("settings", json::object()).contains("voice_proximity") ||
             message.value("settings", json::object()).contains("voice_proximity_range"))
             voiceSettingsOnRoomChannel = true;
@@ -290,9 +297,13 @@ void check_security(const CloudRoomConfig& configuration) {
         sawCloseReason |= event.detail.starts_with("room_websocket_closed");
     }
     if (!sawFailureTiming || !sawCloseReason) fail("disconnect lost its cause or timing diagnostics");
-    std::this_thread::sleep_for(std::chrono::milliseconds(15));
-    for (int n = 0; n < 40 && !transport.status().welcomed; ++n) transport.tick();
-    if (!transport.status().welcomed || wire->cipher->public_key() == oldPublic)
+    const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(3);
+    while (!transport.status().welcomed && std::chrono::steady_clock::now() < deadline) {
+        transport.tick();
+        std::this_thread::sleep_for(std::chrono::milliseconds(2));
+    }
+    if (!transport.status().welcomed || transport.status().reconnectAttempt != 0 ||
+        wire->cipher->public_key() == oldPublic)
         fail("reconnect did not establish fresh encryption");
     bool sawReconnectTiming = false;
     while (transport.has_events()) {
@@ -309,6 +320,56 @@ void check_security(const CloudRoomConfig& configuration) {
     transport.tick();
     if (transport.status().welcomed || transport.status().state != State::Disconnected)
         fail("reconnect accepted old session ciphertext");
+}
+
+void check_reconnect_limit(const CloudRoomConfig& configuration) {
+    Broker broker;
+    Transport transport;
+    auto channel = std::make_unique<Channel>(broker);
+    auto* wire = channel.get();
+    if (!transport.start_cloud_room(configuration, std::move(channel))) fail("retry setup");
+    transport.tick();
+    if (!transport.status().welcomed) fail("retry setup welcome");
+    while (transport.has_events()) transport.pop_event();
+
+    for (int n = 0; n < 2; ++n)
+        wire->push({{"type", "error"}, {"error", "invalid_ice_signal"}});
+    transport.tick();
+    unsigned iceDiagnostics = 0;
+    while (transport.has_events()) {
+        const auto event = transport.pop_event();
+        if (event.kind == EventKind::Error) fail("ICE rejection raised a user-facing error");
+        if (event.detail == "room_ice_signal_rejected") ++iceDiagnostics;
+    }
+    if (iceDiagnostics != 1) fail("ICE rejections should produce one diagnostic per session");
+
+    broker.failReconnects = true;
+    wire->events.push_back({RoomChannel::EventKind::Closed, "test reconnect"});
+    unsigned disconnects = 0;
+    bool sawHandshakeTimeout = false;
+    std::vector<unsigned> attempts;
+    const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(24);
+    while (transport.status().enabled && std::chrono::steady_clock::now() < deadline) {
+        transport.tick();
+        const auto& status = transport.status();
+        if (status.reconnecting && (attempts.empty() || attempts.back() != status.reconnectAttempt))
+            attempts.push_back(status.reconnectAttempt);
+        while (transport.has_events()) {
+            const auto event = transport.pop_event();
+            if (event.kind == EventKind::Disconnected) ++disconnects;
+            if (event.kind == EventKind::Error) fail("intermediate retry raised a user-facing error");
+            if (event.kind == EventKind::Diagnostic &&
+                event.detail.find("reason=Cloudflare lobby handshake timed out") != std::string::npos)
+                sawHandshakeTimeout = true;
+        }
+        std::this_thread::sleep_for(std::chrono::milliseconds(5));
+    }
+    const auto& status = transport.status();
+    if (!sawHandshakeTimeout || attempts != std::vector<unsigned>{1, 2, 3} ||
+        broker.reconnectHellos != 3 || broker.urls.size() != 4 || disconnects != 2 ||
+        status.enabled || status.reconnecting || status.welcomed ||
+        !status.error.starts_with("Reconnect failed after 3 attempts"))
+        fail("reconnect did not time out, retry and report a single terminal failure");
 }
 
 void check_room_recovery(CloudRoomConfig configuration) {
@@ -544,6 +605,7 @@ int main() {
     configuration.settings.voiceProximity = false;
     configuration.settings.voiceProximityRange = 125;
     check_security(configuration);
+    check_reconnect_limit(configuration);
     check_room_recovery(configuration);
     check_gameplay_after_room_loss(configuration, false);
     check_gameplay_after_room_loss(configuration, true);

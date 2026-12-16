@@ -77,6 +77,12 @@ std::string connected_health(const net::Status& status, size_t otherPlayers) {
         "/" + std::to_string(otherPlayers) + " ready)";
 }
 
+std::string reconnect_health(const net::Status& status) {
+    if (status.reconnectAttemptLimit == 0) return "Reconnecting";
+    return "Reconnecting (" + std::to_string(status.reconnectAttempt) + "/" +
+        std::to_string(status.reconnectAttemptLimit) + ")";
+}
+
 ModResult add_config(const char* name, ConfigVarType type, const char* defaultString,
                      int64_t defaultInt, bool defaultBool, ConfigVarHandle& output,
                      ModError* error) {
@@ -1113,6 +1119,7 @@ void OnlineApp::shutdown() {
     manualSyncCooldownTicks_ = 0;
     manualSyncFlagsButton_ = 0;
     manualSyncWarpButton_ = 0;
+    manualWarpOnlyButton_ = 0;
     relayOwnerStateKnown_ = false;
     wasRelayOwner_ = false;
     pendingLobbyFailurePrefix_.clear();
@@ -1286,7 +1293,7 @@ std::string OnlineApp::status_text() const {
         session = (status.room.empty() ? std::string("Unnamed lobby") : status.room) +
             " — " + std::to_string(playerCount) + (playerCount == 1 ? " player" : " players");
         if (status.reconnecting) {
-            health = "Reconnecting";
+            health = reconnect_health(status);
         } else if (!status.error.empty()) {
             health = "Error — " + friendly_status_text(status.error);
         } else {
@@ -1335,7 +1342,7 @@ std::string OnlineApp::dashboard_rml() const {
         session = (status.room.empty() ? std::string("Unnamed lobby") : status.room) +
             " — " + std::to_string(playerCount) + (playerCount == 1 ? " player" : " players");
         if (status.reconnecting) {
-            health = "Reconnecting";
+            health = reconnect_health(status);
         } else if (!status.error.empty()) {
             health = "Error — " + friendly_status_text(status.error);
         } else {
@@ -1524,12 +1531,10 @@ void OnlineApp::refresh_inline_player_rows() {
 }
 
 void OnlineApp::set_manual_sync_pending_visual(bool pending) {
-    const UiElementHandle buttons[] = {manualSyncFlagsButton_, manualSyncWarpButton_};
-    for (const UiElementHandle button : buttons) {
-        if (button != 0 &&
-            svc_ui->elem_set_class(mod_ctx, button, "online-sync-pending", pending) != MOD_OK) {
-            if (button == manualSyncFlagsButton_) manualSyncFlagsButton_ = 0;
-            if (button == manualSyncWarpButton_) manualSyncWarpButton_ = 0;
+    for (auto* button : {&manualSyncFlagsButton_, &manualSyncWarpButton_, &manualWarpOnlyButton_}) {
+        if (*button != 0 &&
+            svc_ui->elem_set_class(mod_ctx, *button, "online-sync-pending", pending) != MOD_OK) {
+            *button = 0;
         }
     }
 }
@@ -1548,31 +1553,34 @@ void OnlineApp::notify_lobby_attempt_failure(std::string_view detail) {
     pendingLobbyFailureNotified_ = true;
 }
 
-void OnlineApp::request_manual_sync(bool flagsOnly) {
+void OnlineApp::request_manual_sync(bool flagsOnly, bool warpOnly) {
     if (manualSyncCooldownTicks_ > 0) return;
+    const std::string_view failurePrefix = warpOnly ? "Warp request failed" : "Sync request failed";
     if (game_ == nullptr || selectedManualPeer_ < 0 ||
         selectedManualPeer_ >= static_cast<int64_t>(manualPeerIds_.size())) {
         statusMessage_ = "Manual sync failed: reopen Online and choose a connected peer";
         game::push_online_notification(
-            "Sync request failed. Choose a connected player.", 5.0f, true);
+            failure_message(failurePrefix, "Choose a connected player."), 5.0f, true);
         return;
     }
     std::string error;
-    if (!game_->request_manual_sync(manualPeerIds_[selectedManualPeer_], flagsOnly, &error)) {
-        statusMessage_ = "Manual sync failed: " +
-            (error.empty() ? std::string("request could not be sent") : error);
+    const auto& peerId = manualPeerIds_[selectedManualPeer_];
+    const bool sent = warpOnly ? game_->request_manual_warp(peerId, &error) :
+                                 game_->request_manual_sync(peerId, flagsOnly, &error);
+    if (!sent) {
+        statusMessage_ = failure_message(failurePrefix,
+            error.empty() ? "The request could not be sent." : error);
         game::push_online_notification(
-            failure_message("Sync request failed",
-                            error.empty() ? "The request could not be sent." : error),
-            5.0f, true);
+            statusMessage_, 5.0f, true);
     } else {
         manualSyncWasWaiting_ = true;
         manualSyncCooldownTicks_ = kManualSyncCooldownTicks;
         set_manual_sync_pending_visual(true);
         const std::string& peerName = manualPeerLabels_[selectedManualPeer_];
         game::push_online_notification(
-            (flagsOnly ? "Flag sync to " : "Sync to ") + peerName + " requested.");
-        statusMessage_ = flagsOnly ? "Requested flags sync" : "Requested sync and warp";
+            (warpOnly ? "Warp to " : flagsOnly ? "Flag sync to " : "Sync to ") + peerName + " requested.");
+        statusMessage_ = warpOnly ? "Requested warp" : flagsOnly ? "Requested flags sync" :
+                                                                  "Requested sync and warp";
     }
 }
 
@@ -1844,6 +1852,7 @@ ModResult OnlineApp::build_session_tab(ModContext*, UiWindowHandle, UiElementHan
     app.manualPeerButtonElements_.clear();
     app.manualSyncFlagsButton_ = 0;
     app.manualSyncWarpButton_ = 0;
+    app.manualWarpOnlyButton_ = 0;
     svc_ui->elem_set_class(mod_ctx, left, "online-session-pane", true);
 
     svc_ui->pane_add_section(mod_ctx, left, "PLAY");
@@ -2081,6 +2090,7 @@ ModResult OnlineApp::build_sync_tab(ModContext*, UiWindowHandle, UiElementHandle
     app.manualPeerButtonElements_.clear();
     app.manualSyncFlagsButton_ = 0;
     app.manualSyncWarpButton_ = 0;
+    app.manualWarpOnlyButton_ = 0;
     svc_ui->elem_set_class(mod_ctx, left, "online-session-pane", true);
     svc_ui->elem_set_class(mod_ctx, right, "online-session-pane", true);
     svc_ui->pane_add_section(mod_ctx, left, "Sync options");
@@ -2089,6 +2099,9 @@ ModResult OnlineApp::build_sync_tab(ModContext*, UiWindowHandle, UiElementHandle
         &OnlineApp::manual_sync_unavailable);
     app.manualSyncWarpButton_ = add_button(
         left, "Sync and warp", &OnlineApp::manual_sync_warp_pressed, &app,
+        &OnlineApp::manual_sync_unavailable);
+    app.manualWarpOnlyButton_ = add_button(
+        left, "Warp", &OnlineApp::manual_warp_only_pressed, &app,
         &OnlineApp::manual_sync_unavailable);
     add_button(left, "Refresh player list", &OnlineApp::refresh_sync_peers_pressed, &app);
     app.set_manual_sync_pending_visual(app.manualSyncCooldownTicks_ > 0);
@@ -2115,14 +2128,14 @@ ModResult OnlineApp::build_lobby_tab(ModContext*, UiWindowHandle, UiElementHandl
     auto& app = *static_cast<OnlineApp*>(data);
     const bool hosting = app.connectionRole_ == ConnectionRole::Host;
     svc_ui->elem_set_class(mod_ctx, left, "online-form-pane", true);
+    add_form_string(left, "Player name", app.config_.playerName, 32);
+    add_form_string(left, "Lobby name", app.config_.relayRoom, 64);
+    add_form_string(left, "Lobby code", app.config_.lobbyCode, 128);
     add_button(left, hosting ? "Host lobby" : "Join lobby", &OnlineApp::connect_cloud_pressed,
                &app, &OnlineApp::session_active, nullptr, "online-primary-action");
     add_button(left, hosting ? "Stop hosting" : "Disconnect",
                hosting ? &OnlineApp::stop_hosting_pressed : &OnlineApp::disconnect_pressed, &app,
                &OnlineApp::cloud_inactive, nullptr, "online-danger-action");
-    add_form_string(left, "Player name", app.config_.playerName, 32);
-    add_form_string(left, "Lobby name", app.config_.relayRoom, 64);
-    add_form_string(left, "Lobby code", app.config_.lobbyCode, 128);
     svc_ui->pane_add_section(mod_ctx, right, "Cloudflare lobby");
     svc_ui->pane_add_text(mod_ctx, right,
         hosting ? "Choose a lobby code of 6 to 128 characters. Share the lobby name and code with your players."
@@ -2746,6 +2759,7 @@ void OnlineApp::window_closed(ModContext*, UiWindowHandle, void* data) {
     app.manualPeerButtonElements_.clear();
     app.manualSyncFlagsButton_ = 0;
     app.manualSyncWarpButton_ = 0;
+    app.manualWarpOnlyButton_ = 0;
 }
 
 void OnlineApp::sync_window_closed(ModContext*, UiWindowHandle, void* data) {
@@ -2754,6 +2768,7 @@ void OnlineApp::sync_window_closed(ModContext*, UiWindowHandle, void* data) {
     app.manualPeerButtonElements_.clear();
     app.manualSyncFlagsButton_ = 0;
     app.manualSyncWarpButton_ = 0;
+    app.manualWarpOnlyButton_ = 0;
 }
 
 void OnlineApp::lobby_window_closed(ModContext*, UiWindowHandle, void* data) {
@@ -2925,6 +2940,9 @@ void OnlineApp::inline_kick_pressed(ModContext*, void* data) {
 }
 void OnlineApp::manual_sync_warp_pressed(ModContext*, void* data) {
     static_cast<OnlineApp*>(data)->request_manual_sync(false);
+}
+void OnlineApp::manual_warp_only_pressed(ModContext*, void* data) {
+    static_cast<OnlineApp*>(data)->request_manual_sync(false, true);
 }
 void OnlineApp::manual_sync_flags_pressed(ModContext*, void* data) {
     static_cast<OnlineApp*>(data)->request_manual_sync(true);

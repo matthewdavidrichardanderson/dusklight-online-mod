@@ -119,6 +119,7 @@ private:
     uint32_t manualSyncCooldownTicks_ = 0;
     UiElementHandle manualSyncFlagsButton_ = 0;
     UiElementHandle manualSyncWarpButton_ = 0;
+    UiElementHandle manualWarpOnlyButton_ = 0;
     bool relayOwnerStateKnown_ = false;
     bool wasRelayOwner_ = false;
     std::string pendingLobbyFailurePrefix_;
@@ -203,7 +204,7 @@ private:
     void publish_live_options();
     void refresh_manual_peer_choices();
     void refresh_inline_player_rows();
-    void request_manual_sync(bool flagsOnly);
+    void request_manual_sync(bool flagsOnly, bool warpOnly = false);
     void set_manual_sync_pending_visual(bool pending);
     void begin_lobby_attempt(std::string failurePrefix);
     void notify_lobby_attempt_failure(std::string_view detail);
@@ -274,6 +275,7 @@ public:
     static bool manual_peer_selected(ModContext*, void*);
     static void inline_kick_pressed(ModContext*, void*);
     static void manual_sync_warp_pressed(ModContext*, void*);
+    static void manual_warp_only_pressed(ModContext*, void*);
     static void manual_sync_flags_pressed(ModContext*, void*);
     static void refresh_peers_pressed(ModContext*, void*);
     static void refresh_sync_peers_pressed(ModContext*, void*);
