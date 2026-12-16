@@ -49,6 +49,7 @@ int main() {
         midna.hairShape = 2;
         midna.chargePalette = 1;
         midna.hairColors = {255, 100, 120, 30, 0, 0, 0, 195, 195};
+        midna.hairColorEffect = game::SemanticMidnaPose::HairColorEffect::Animated;
         midna.lockRadius = 603.125f;
         midna.lockOrigin = {13000.5f, -20.25f, -15980.5f};
         midna.lockCount = static_cast<uint8_t>(midna.locks.size());
@@ -77,6 +78,7 @@ int main() {
         decoded = decoder.accept(encoded.front().bytes);
         const auto actual = game::decode_semantic_midna(decoded.message);
         if (!actual || actual->morph != midna.morph || actual->hairColors != midna.hairColors ||
+            actual->hairColorEffect != midna.hairColorEffect ||
             actual->riderArms != midna.riderArms || actual->chargePalette != midna.chargePalette ||
             actual->lockOrigin != midna.lockOrigin || actual->lockCount != midna.lockCount) {
             fail("Midna morph factor or charge palette failed the wire round trip");

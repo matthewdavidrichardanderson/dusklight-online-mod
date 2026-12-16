@@ -291,6 +291,36 @@ int main() {
     const auto charging = *riderPose.semanticMidna;
     {
         namespace game = dusklight_online::game;
+        using ColorEffect = game::SemanticMidnaPose::HairColorEffect;
+        auto pose = charging;
+        if (game::midna_hair_colors(pose, false) !=
+                std::array<int16_t, 9>{255, 120, 0, 30, 0, 0, 170, 255, 195} ||
+            game::midna_hair_colors(pose, true) != *charging.hairColors) {
+            std::cerr << "Midna hair did not use the viewer's charge palette\n";
+            return 1;
+        }
+        pose.hairColors->front() = 168;
+        const auto halfway = game::midna_hair_colors(pose, false);
+        if (halfway[0] != 168 || halfway[1] != 60 || halfway[2] != 0) {
+            std::cerr << "Midna lost the hair color transition in the viewer's palette\n";
+            return 1;
+        }
+        pose.hairColors = charging.hairColors;
+        pose.hairColorEffect = ColorEffect::Animated;
+        if (game::midna_hair_colors(pose, false) != *charging.hairColors) {
+            std::cerr << "Midna lost an authored hair tint\n";
+            return 1;
+        }
+        pose.hairColorEffect = ColorEffect::Frozen;
+        pose.lightTint = {40, 50, 60};
+        if (game::midna_hair_colors(pose, false) !=
+            std::array<int16_t, 9>{40, 50, 60, 255, 220, 0, 0, 195, 235}) {
+            std::cerr << "Midna lost her freeze tint or used the wrong world palette\n";
+            return 1;
+        }
+    }
+    {
+        namespace game = dusklight_online::game;
         auto first = json{{"type", "semantic_midna"}, {"sequence", 101}, {"stage", "F_SP103"},
                           {"midna_visual_v2", game::encode_semantic_midna(charging)}};
         std::vector<uint8_t> joints(SemanticMidnaPose::RiderArms{}.size() *

@@ -71,7 +71,7 @@ inline SemanticMidnaPose advance_semantic_midna(SemanticMidnaPose pose, uint32_t
     const bool similarHair = pose.hairShape == next->hairShape && pose.drawHair == next->drawHair &&
         pose.absoluteHair == next->absoluteHair && pose.hairFollowsTarget == next->hairFollowsTarget;
     if (!similarHair) return pose;
-    if (pose.hairColors && next->hairColors) {
+    if (pose.hairColors && next->hairColors && pose.hairColorEffect == next->hairColorEffect) {
         for (size_t i = 0; i < pose.hairColors->size(); ++i) {
             (*pose.hairColors)[i] = static_cast<int16_t>(
                 std::lround(std::lerp((*pose.hairColors)[i], (*next->hairColors)[i], alpha)));
@@ -141,6 +141,7 @@ inline nlohmann::json encode_semantic_midna(const SemanticMidnaPose& pose) {
     }
     if (pose.eyeOffset) state["eyes"] = *pose.eyeOffset;
     if (pose.hairColors) state["hair_colors"] = *pose.hairColors;
+    field("hair_color_effect", static_cast<uint8_t>(pose.hairColorEffect), uint8_t{0});
     if (pose.morph) state["morph"] = *pose.morph;
     if (pose.chargePalette) state["charge_palette"] = *pose.chargePalette;
     if (pose.lightTint) state["light_tint"] = *pose.lightTint;
@@ -291,6 +292,11 @@ inline std::optional<SemanticMidnaPose> decode_semantic_midna(const nlohmann::js
         std::all_of(hairColors.begin() + 3, hairColors.end(),
                     [](int16_t channel) { return channel >= 0 && channel <= 255; })) {
         pose.hairColors = hairColors;
+    }
+    uint8_t hairColorEffect = 0;
+    if (read_midna_number(field("hair_color_effect"), hairColorEffect, 0,
+                          static_cast<uint8_t>(SemanticMidnaPose::HairColorEffect::Frozen))) {
+        pose.hairColorEffect = static_cast<SemanticMidnaPose::HairColorEffect>(hairColorEffect);
     }
     read_midna_number(field("hair_shape"), pose.hairShape, 0, 2);
     read_midna_array(field("hands"), pose.hands, 0, 0xFE);

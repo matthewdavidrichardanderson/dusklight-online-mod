@@ -1,5 +1,6 @@
 #pragma once
 
+#include <algorithm>
 #include <array>
 #include <cmath>
 #include <cstdint>
@@ -15,6 +16,7 @@ struct SemanticMidnaClip {
 
 struct SemanticMidnaPose {
     enum class Form : uint8_t { Rider, Detached, Shadow };
+    enum class HairColorEffect : uint8_t { None, Animated, Frozen };
     // Shoulder, upper arm, forearm and wrist for each side. Each tuple
     // contains a position in 1/64 units and three signed game angles.
     using RiderArms = std::array<std::array<int16_t, 6>, 8>;
@@ -24,6 +26,7 @@ struct SemanticMidnaPose {
     bool armsUseWolfBack = false;
     std::optional<std::array<float, 4>> eyeOffset;
     std::optional<std::array<int16_t, 9>> hairColors;
+    HairColorEffect hairColorEffect = HairColorEffect::None;
     // Blend factor (0-255) of the host's cross-fade into a newly started clip;
     // absent when no blend is running.
     std::optional<uint8_t> morph;
@@ -65,6 +68,33 @@ struct SemanticMidnaPose {
     std::array<LockTarget, 10> locks{};
     uint8_t lockCount = 0;
 };
+
+inline std::array<int16_t, 9> midna_hair_colors(const SemanticMidnaPose& pose, bool twilight) {
+    if (pose.hairColorEffect == SemanticMidnaPose::HairColorEffect::Animated && pose.hairColors) {
+        return *pose.hairColors;
+    }
+    if (pose.hairColorEffect == SemanticMidnaPose::HairColorEffect::Frozen && pose.lightTint) {
+        const auto& tint = *pose.lightTint;
+        if (twilight) return {tint[0], tint[1], tint[2], 180, 135, 0, 0, 195, 195};
+        return {tint[0], tint[1], tint[2], 255, 220, 0, 0, 195, 235};
+    }
+    constexpr std::array<int16_t, 9> twilightIdle{80, 0, 0, 180, 135, 0, 0, 195, 195};
+    constexpr std::array<int16_t, 9> twilightCharge{255, 100, 120, 30, 0, 0, 0, 195, 195};
+    constexpr std::array<int16_t, 9> lightIdle{80, 0, 0, 255, 220, 0, 0, 195, 235};
+    constexpr std::array<int16_t, 9> lightCharge{255, 120, 0, 30, 0, 0, 170, 255, 195};
+    const auto& idle = twilight ? twilightIdle : lightIdle;
+    const auto& charge = twilight ? twilightCharge : lightCharge;
+    if (!pose.hairColors) return pose.hairShape != 0 ? charge : idle;
+
+    // Native hair transitions use the same red ramp in both worlds.
+    const auto amount = std::clamp((pose.hairColors->front() - idle.front()) /
+                                   static_cast<float>(charge.front() - idle.front()), 0.0f, 1.0f);
+    std::array<int16_t, 9> colors;
+    for (size_t i = 0; i < colors.size(); ++i) {
+        colors[i] = static_cast<int16_t>(std::lround(std::lerp(idle[i], charge[i], amount)));
+    }
+    return colors;
+}
 
 inline bool is_midna_body_animation(int animation) {
     return (animation >= 0x1B7 && animation <= 0x1E2) ||
