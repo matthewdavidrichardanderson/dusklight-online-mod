@@ -77,6 +77,12 @@ std::string connected_health(const net::Status& status, size_t otherPlayers) {
         "/" + std::to_string(otherPlayers) + " ready)";
 }
 
+std::string reconnect_health(const net::Status& status) {
+    if (status.reconnectAttemptLimit == 0) return "Reconnecting";
+    return "Reconnecting (" + std::to_string(status.reconnectAttempt) + "/" +
+        std::to_string(status.reconnectAttemptLimit) + ")";
+}
+
 ModResult add_config(const char* name, ConfigVarType type, const char* defaultString,
                      int64_t defaultInt, bool defaultBool, ConfigVarHandle& output,
                      ModError* error) {
@@ -1286,7 +1292,7 @@ std::string OnlineApp::status_text() const {
         session = (status.room.empty() ? std::string("Unnamed lobby") : status.room) +
             " — " + std::to_string(playerCount) + (playerCount == 1 ? " player" : " players");
         if (status.reconnecting) {
-            health = "Reconnecting";
+            health = reconnect_health(status);
         } else if (!status.error.empty()) {
             health = "Error — " + friendly_status_text(status.error);
         } else {
@@ -1335,7 +1341,7 @@ std::string OnlineApp::dashboard_rml() const {
         session = (status.room.empty() ? std::string("Unnamed lobby") : status.room) +
             " — " + std::to_string(playerCount) + (playerCount == 1 ? " player" : " players");
         if (status.reconnecting) {
-            health = "Reconnecting";
+            health = reconnect_health(status);
         } else if (!status.error.empty()) {
             health = "Error — " + friendly_status_text(status.error);
         } else {

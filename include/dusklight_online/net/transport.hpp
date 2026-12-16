@@ -175,6 +175,8 @@ struct Status {
     State state = State::Disconnected;
     bool enabled = false;
     bool reconnecting = false;
+    uint32_t reconnectAttempt = 0;
+    uint32_t reconnectAttemptLimit = 0;
     bool cloudRoomUnavailable = false;
     bool welcomed = false;
     bool udpReady = false;

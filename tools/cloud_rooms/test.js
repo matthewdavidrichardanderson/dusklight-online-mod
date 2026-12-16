@@ -414,6 +414,11 @@ for (const data of [fillSignal(outputSignal, "\0", 16 * 1024), "é".repeat(6 * 1
 await deliver(boundsRoom, boundsHost, JSON.stringify({ type: "ice_signal",
   target_client_id: boundsGuest.info.id, kind: 1, generation: 0, data: "still connected" }));
 assert.equal(boundsGuest.sent.at(-1).data, "still connected");
+const repliesBeforeLateSignal = boundsGuest.sent.length;
+await deliver(boundsRoom, boundsGuest, JSON.stringify({ type: "ice_signal",
+  target_client_id: "client_2", kind: 1, generation: 0, data: "late candidate" }));
+assert.equal(boundsGuest.sent.length, repliesBeforeLateSignal,
+  "a valid candidate for a departed peer should be silently dropped");
 // Lifecycle logs must identify the same socket across auth, hibernation and
 // closure, and distinguish our rejection from a normal peer-initiated close.
 const lifecycleLogs = [];

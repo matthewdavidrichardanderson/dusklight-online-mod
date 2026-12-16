@@ -382,8 +382,8 @@ export class Room {
     }
     if (member(this.state, own.id) !== ws) return;
     if (message.type === "ice_signal") {
-      const target = member(this.state, message.target_client_id);
-      if (!target || message.target_client_id === own.id ||
+      if (typeof message.target_client_id !== "string" || !message.target_client_id ||
+          message.target_client_id === own.id ||
           !Number.isInteger(message.kind) || message.kind < 0 || message.kind > 2 ||
           !Number.isSafeInteger(message.generation) || message.generation < 0 ||
           typeof message.data !== "string" ||
@@ -397,7 +397,9 @@ export class Room {
       if (new TextEncoder().encode(JSON.stringify(signal)).length > MAX_MESSAGE_BYTES) {
         error(ws, "invalid_ice_signal"); return;
       }
-      send(target, signal);
+      // Candidates can still be in flight when the addressed peer leaves.
+      const target = member(this.state, message.target_client_id);
+      if (target) send(target, signal);
       return;
     }
     if (message.type === "room_settings") {
