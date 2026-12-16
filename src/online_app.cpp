@@ -1910,7 +1910,7 @@ ModResult OnlineApp::build_player_options_tab(ModContext*, UiWindowHandle, UiEle
     colour.config_var = app.config_.outfitColor;
     colour.color_presets = presets;
     colour.color_preset_count = std::size(presets);
-    colour.help_rml = "Choose Link's tunic colour.";
+    colour.help_rml = "Choose the tunic colour other players see on your character.";
     svc_ui->pane_add_control(mod_ctx, left, &colour, nullptr);
     colour.label = "Player colour";
     colour.config_var = app.config_.playerColor;
@@ -1929,7 +1929,7 @@ ModResult OnlineApp::build_player_options_tab(ModContext*, UiWindowHandle, UiEle
     colour.config_var = app.config_.zoraColor;
     colour.is_disabled = nullptr;
     colour.user_data = nullptr;
-    colour.help_rml = "Choose Link's Zora Armour colour separately from the tunic.";
+    colour.help_rml = "Choose the Zora Armour colour other players see on your character.";
     svc_ui->pane_add_control(mod_ctx, left, &colour, nullptr);
     add_button(left, "Reset to defaults", &OnlineApp::reset_player_options, &app);
     return MOD_OK;

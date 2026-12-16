@@ -1,5 +1,7 @@
 #include "dusklight_online/game/appearance.hpp"
-#include "d/actor/d_a_alink.h"
+#include "JSystem/J3DGraphAnimator/J3DModel.h"
+#include "JSystem/J3DGraphAnimator/J3DModelData.h"
+#include "JSystem/J3DGraphBase/J3DTexture.h"
 #include "f_pc/f_pc_base.h"
 #include "JSystem/JUtility/JUTNameTab.h"
 #include "mods/svc/texture.h"
@@ -30,22 +32,7 @@ Garment garment(std::string_view name) {
     for (auto n : zora) if (name == n) return Garment::Zora;
     return Garment::None;
 }
-DEFINE_HOOK(&daAlink_c::draw, LocalDraw);
-DEFINE_HOOK(&daAlink_c::loadModelDVD, LocalModelChange);
 DEFINE_HOOK(&fpcBs_Delete, ProcessDelete);
-HookAction draw_pre(ModContext*, void* args, void*, void*) {
-    if (!lobbyActive) return HOOK_CONTINUE;
-    auto* link = mods::arg<daAlink_c*>(args, 0);
-    // Models can already be freed during the outfit-load wait.
-    if (link->mClothesChangeWaitTimer != 0 || link->checkWolf()) release(link);
-    else apply(link, localOutfit, localZora, link->mpLinkModel, link->mpLinkHatModel);
-    return HOOK_CONTINUE;
-}
-HookAction change_pre(ModContext*, void* args, void*, void*) {
-    auto* link = mods::arg<daAlink_c*>(args, 0);
-    if (link->mClothesChangeWaitTimer != 0) release(link);
-    return HOOK_CONTINUE;
-}
 HookAction delete_pre(ModContext*, void* args, void*, void*) {
     release(mods::arg<base_process_class*>(args, 0));
     return HOOK_CONTINUE;
@@ -142,17 +129,13 @@ void apply(const void* owner, Color outfit, Color zora, J3DModel* body,
     }
 }
 ModResult initialize(ModError* error) {
-    if (mods::hook::add_pre<LocalDraw>(&draw_pre)!=MOD_OK ||
-        mods::hook::add_pre<LocalModelChange>(&change_pre)!=MOD_OK ||
-        mods::hook::add_pre<ProcessDelete>(&delete_pre)!=MOD_OK) {
+    if (mods::hook::add_pre<ProcessDelete>(&delete_pre)!=MOD_OK) {
         shutdown();
         return mods::set_error(error,MOD_UNAVAILABLE,"Player colour hooks are unavailable");
     }
     return MOD_OK;
 }
 void shutdown() {
-    mods::hook::uninstall<LocalDraw>();
-    mods::hook::uninstall<LocalModelChange>();
     mods::hook::uninstall<ProcessDelete>();
     set_lobby_active(false);
     reset_peers();

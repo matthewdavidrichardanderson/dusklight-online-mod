@@ -4,6 +4,9 @@
 #include <mods/svc/websocket.hpp>
 
 namespace dusklight_online::net {
+#if defined(_WIN32)
+std::unique_ptr<RoomChannel> make_native_room_channel();
+#endif
 namespace {
 
 class SdkRoomChannel final : public RoomChannel {
@@ -83,6 +86,9 @@ private:
 }  // namespace
 
 std::unique_ptr<RoomChannel> make_sdk_room_channel() {
+#if defined(_WIN32)
+    if (svc_websocket == nullptr) return make_native_room_channel();
+#endif
     return std::make_unique<SdkRoomChannel>();
 }
 

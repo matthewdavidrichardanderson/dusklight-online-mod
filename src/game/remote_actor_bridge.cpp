@@ -14,6 +14,9 @@
 #include "f_pc/f_pc_name.h"
 #include "mods/service.hpp"
 #include "mods/svc/hook.hpp"
+#if __has_include("mods/svc/interp.h")
+#include "mods/svc/interp.h"
+#endif
 #include "JSystem/JParticle/JPABaseShape.h"
 #include "JSystem/JParticle/JPAEmitter.h"
 #include "d/d_com_inf_game.h"
@@ -66,6 +69,18 @@ DEFINE_HOOK_SYMBOL(ONLINE_INTERP_CALLBACK_SYMBOL,
                    void(void (*)(void*), void*),
                    EngineInterpAddCallbackSymbol);
 #undef ONLINE_INTERP_CALLBACK_SYMBOL
+
+#if !defined(INTERP_SERVICE_ID)
+// The older host exposes the single-argument, address-keyed overload.
+#if defined(_MSC_VER)
+#define ONLINE_INTERP_RECORD_SYMBOL "?record_final_mtx@interp@dusk@@YAXQEAY03M@Z"
+#else
+#define ONLINE_INTERP_RECORD_SYMBOL "_ZN4dusk6interp16record_final_mtxEPA4_f"
+#endif
+DEFINE_HOOK_SYMBOL(ONLINE_INTERP_RECORD_SYMBOL, void(float (*)[4]), EngineInterpRecordSymbol);
+DEFINE_HOOK_SYMBOL("dusk::interp::forget_mtx", void(const void*), EngineInterpForgetSymbol);
+#undef ONLINE_INTERP_RECORD_SYMBOL
+#endif
 
 namespace {
 
@@ -547,6 +562,35 @@ float get_interpolation_step() {
             Function, dusklight_online::game::EngineInterpStepSymbol>();
     if (function != nullptr) return function();
     return sEngineStep;
+}
+
+bool can_record_matrices() {
+#if defined(INTERP_SERVICE_ID)
+    return svc_interp != nullptr;
+#else
+    return dusklight_online::game::EngineInterpRecordSymbol::resolved_target() != nullptr &&
+           dusklight_online::game::EngineInterpForgetSymbol::resolved_target() != nullptr;
+#endif
+}
+
+void record_mtx(Mtx matrix) {
+    if (!can_record_matrices()) return;
+#if defined(INTERP_SERVICE_ID)
+    svc_interp->record_mtx(mod_ctx, matrix);
+#else
+    resolved_engine_function<void (*)(float (*)[4]),
+                             dusklight_online::game::EngineInterpRecordSymbol>()(matrix);
+#endif
+}
+
+void forget_mtx(const void* key) {
+    if (!can_record_matrices()) return;
+#if defined(INTERP_SERVICE_ID)
+    svc_interp->forget_mtx(mod_ctx, key);
+#else
+    resolved_engine_function<void (*)(const void*),
+                             dusklight_online::game::EngineInterpForgetSymbol>()(key);
+#endif
 }
 
 bool lookup_local_replacement(const void* key, Mtx out) {

@@ -61,6 +61,35 @@ if (NOT TARGET nlohmann_json::nlohmann_json)
     FetchContent_MakeAvailable(nlohmann_json)
 endif ()
 
+if (WIN32)
+    # The host's WebSocket service is optional on EtherNet-MFB.
+    FetchContent_Declare(online_curl
+        GIT_REPOSITORY https://github.com/curl/curl.git
+        GIT_TAG curl-8_22_0
+        GIT_SHALLOW TRUE)
+    block()
+        set(BUILD_SHARED_LIBS OFF)
+        set(BUILD_STATIC_LIBS ON)
+        set(BUILD_CURL_EXE OFF)
+        set(BUILD_EXAMPLES OFF)
+        set(BUILD_TESTING OFF)
+        set(CURL_DISABLE_INSTALL ON)
+        set(CURL_DISABLE_LDAP ON)
+        set(CURL_USE_SCHANNEL ON)
+        set(CURL_USE_OPENSSL OFF)
+        set(CURL_USE_LIBSSH2 OFF CACHE BOOL "" FORCE)
+        set(CURL_USE_LIBSSH OFF CACHE BOOL "" FORCE)
+        set(USE_NGHTTP2 OFF CACHE BOOL "" FORCE)
+        set(USE_LIBIDN2 OFF CACHE BOOL "" FORCE)
+        set(CURL_USE_LIBPSL OFF CACHE BOOL "" FORCE)
+        set(CURL_ZLIB OFF CACHE STRING "" FORCE)
+        set(CURL_BROTLI OFF CACHE STRING "" FORCE)
+        set(CURL_ZSTD OFF CACHE STRING "" FORCE)
+        FetchContent_MakeAvailable(online_curl)
+    endblock()
+    FetchContent_GetProperties(online_curl SOURCE_DIR online_curl_source_dir)
+endif ()
+
 if (NOT TARGET libzstd_static AND NOT TARGET zstd::libzstd)
     set(ZSTD_BUILD_PROGRAMS OFF CACHE BOOL "" FORCE)
     set(ZSTD_BUILD_SHARED OFF CACHE BOOL "" FORCE)
@@ -417,6 +446,10 @@ if (WIN32 OR CMAKE_SYSTEM_NAME STREQUAL "Linux")
 endif ()
 if (WIN32)
     target_link_libraries(dusklight_online PRIVATE ws2_32 user32)
+    target_sources(dusklight_online PRIVATE src/net/native_room_channel.cpp)
+    target_link_libraries(dusklight_online PRIVATE CURL::libcurl_static)
+    configure_file("${online_curl_source_dir}/COPYING"
+        "${DUSKLIGHT_ONLINE_GENERATED_RES_DIR}/CURL_LICENSE.txt" COPYONLY)
     # MSVC otherwise records the absolute build-machine PDB path in mod.dll's
     # PE debug directory. Keep distributed .dusk packages free of usernames
     # and local workspace paths while retaining a useful PDB basename.

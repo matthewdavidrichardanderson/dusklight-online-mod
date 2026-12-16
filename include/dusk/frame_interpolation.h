@@ -7,6 +7,9 @@ namespace dusk::frame_interp {
 bool is_enabled();
 bool is_sim_frame();
 float get_interpolation_step();
+bool can_record_matrices();
+void record_mtx(Mtx matrix);
+void forget_mtx(const void* key);
 bool lookup_replacement(const void* key, Mtx out);
 bool lookup_concat_replacement(const void* lhs, const void* rhs, Mtx out);
 bool lookup_local_replacement(const void* key, Mtx out);

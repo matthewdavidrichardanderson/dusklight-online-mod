@@ -14,7 +14,6 @@
 #include "JSystem/JKernel/JKRExpHeap.h"
 #include "JSystem/JParticle/JPAParticle.h"
 #include "m_Do/m_Do_mtx.h"
-#include "mods/svc/interp.h"
 #include "res/Object/AlAnm.h"
 #include "res/Object/Midna.h"
 #include "res/Object/Wmdl.h"
@@ -374,25 +373,25 @@ int midna_joint_callback(J3DJoint* joint, int phase) {
 }
 
 void record_skin(J3DModel* model) {
-    if (svc_interp == nullptr) return;
+    if (!dusk::frame_interp::can_record_matrices()) return;
     auto* data = model->getModelData();
     for (u16 joint = 0; joint < data->getJointNum(); ++joint) {
-        svc_interp->record_mtx(mod_ctx, model->getAnmMtx(joint));
+        dusk::frame_interp::record_mtx(model->getAnmMtx(joint));
     }
     // Midna's rider model receives its final skinning matrices after calc().
     for (u16 weight = 0; weight < data->getWEvlpMtxNum(); ++weight) {
-        svc_interp->record_mtx(mod_ctx, model->getWeightAnmMtx(weight));
+        dusk::frame_interp::record_mtx(model->getWeightAnmMtx(weight));
     }
 }
 
 void forget_skin(J3DModel* model) {
-    if (model == nullptr || svc_interp == nullptr) return;
+    if (model == nullptr || !dusk::frame_interp::can_record_matrices()) return;
     auto* data = model->getModelData();
     for (u16 joint = 0; joint < data->getJointNum(); ++joint) {
-        svc_interp->forget_mtx(mod_ctx, model->getAnmMtx(joint));
+        dusk::frame_interp::forget_mtx(model->getAnmMtx(joint));
     }
     for (u16 weight = 0; weight < data->getWEvlpMtxNum(); ++weight) {
-        svc_interp->forget_mtx(mod_ctx, model->getWeightAnmMtx(weight));
+        dusk::frame_interp::forget_mtx(model->getWeightAnmMtx(weight));
     }
 }
 
@@ -638,7 +637,7 @@ void daRemoteLink_c::setSemanticMidna(std::optional<SemanticMidnaPose> pose) {
                (mSemanticMidnaPose->drawHair != pose->drawHair ||
                 mSemanticMidnaPose->hairShape != pose->hairShape ||
                 mSemanticMidnaPose->hairFollowsTarget != pose->hairFollowsTarget)) {
-        if (svc_interp != nullptr) svc_interp->forget_mtx(mod_ctx, mSemanticMidnaHairJointMount);
+        if (dusk::frame_interp::can_record_matrices()) dusk::frame_interp::forget_mtx(mSemanticMidnaHairJointMount);
         mSemanticMidnaHairJointMountValid = false;
         forget_skin((pose->form == SemanticMidnaPose::Form::Shadow ?
                      mSemanticMidnaShadowParts : mSemanticMidnaRiderParts)[kHairHand]);
@@ -793,10 +792,10 @@ J3DAnmBase* daRemoteLink_c::semanticMidnaAnimation(size_t slot, u16 resource, in
 }
 
 void daRemoteLink_c::forgetSemanticMidnaMatrices() {
-    if (svc_interp != nullptr) {
-        svc_interp->forget_mtx(mod_ctx, mSemanticMidnaRiderAnchor);
-        svc_interp->forget_mtx(mod_ctx, mSemanticMidnaBackAnchor);
-        svc_interp->forget_mtx(mod_ctx, mSemanticMidnaHairJointMount);
+    if (dusk::frame_interp::can_record_matrices()) {
+        dusk::frame_interp::forget_mtx(mSemanticMidnaRiderAnchor);
+        dusk::frame_interp::forget_mtx(mSemanticMidnaBackAnchor);
+        dusk::frame_interp::forget_mtx(mSemanticMidnaHairJointMount);
     }
     mSemanticMidnaRiderAnchorValid = false;
     mSemanticMidnaBackAnchorValid = false;
@@ -956,9 +955,9 @@ void daRemoteLink_c::drawSemanticMidna() {
             return;
         }
         const auto saddle = mpBodyModel->getAnmMtx(kWolfRiderJoint);
-        if (svc_interp != nullptr && dusk::frame_interp::is_sim_frame()) {
+        if (dusk::frame_interp::can_record_matrices() && dusk::frame_interp::is_sim_frame()) {
             mDoMtx_copy(saddle, mSemanticMidnaRiderAnchor);
-            svc_interp->record_mtx(mod_ctx, mSemanticMidnaRiderAnchor);
+            dusk::frame_interp::record_mtx(mSemanticMidnaRiderAnchor);
             mSemanticMidnaRiderAnchorValid = true;
         }
         mDoMtx_stack_c::copy(saddle);
@@ -994,9 +993,9 @@ void daRemoteLink_c::drawSemanticMidna() {
         auto back = useBack ? mpBodyModel->getAnmMtx(WL_JNT_BACKBONE2_e) :
                                           mSemanticMidnaDriver->getBaseTRMtx();
         apply_rider_arms(*mSemanticMidnaDriver, *pose.riderArms, back);
-        if (useBack && svc_interp != nullptr && dusk::frame_interp::is_sim_frame()) {
+        if (useBack && dusk::frame_interp::can_record_matrices() && dusk::frame_interp::is_sim_frame()) {
             mDoMtx_copy(back, mSemanticMidnaBackAnchor);
-            svc_interp->record_mtx(mod_ctx, mSemanticMidnaBackAnchor);
+            dusk::frame_interp::record_mtx(mSemanticMidnaBackAnchor);
             mSemanticMidnaBackAnchorValid = true;
         }
     }

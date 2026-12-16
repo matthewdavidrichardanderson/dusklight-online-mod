@@ -8,7 +8,6 @@
 #include "JSystem/J3DGraphAnimator/J3DJoint.h"
 #include "JSystem/JParticle/JPAParticle.h"
 #include "m_Do/m_Do_mtx.h"
-#include "mods/svc/interp.h"
 #include "res/Object/Alink.h"
 
 #include <algorithm>
@@ -51,12 +50,12 @@ constexpr SpinLayer horse[] = {{ID_ZI_J_KAITENGIRIH_A, 0, 0}, {ID_ZI_J_KAITENGIR
 void daRemoteLink_c::stopWind() {
     stopEmitters(mWindEmitters);
     mWind.reset();
-    if (!mpWindModel || !svc_interp) return;
+    if (!mpWindModel || !dusk::frame_interp::can_record_matrices()) return;
     auto* data = mpWindModel->getModelData();
     for (u16 i = 0; i < data->getJointNum(); ++i)
-        svc_interp->forget_mtx(mod_ctx, mpWindModel->getAnmMtx(i));
+        dusk::frame_interp::forget_mtx(mpWindModel->getAnmMtx(i));
     for (u16 i = 0; i < data->getWEvlpMtxNum(); ++i)
-        svc_interp->forget_mtx(mod_ctx, mpWindModel->getWeightAnmMtx(i));
+        dusk::frame_interp::forget_mtx(mpWindModel->getWeightAnmMtx(i));
 }
 
 void daRemoteLink_c::stopActionEffects() {

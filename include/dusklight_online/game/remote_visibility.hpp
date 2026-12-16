@@ -2,7 +2,16 @@
 
 namespace dusklight_online::game {
 
+inline constexpr unsigned kUnsupportedStageTransition = 1u << 0;
+inline constexpr unsigned kUnsupportedModelRecreation = 1u << 1;
+inline constexpr unsigned kUnsupportedAnimationArchive = 1u << 2;
 inline constexpr unsigned kUnsupportedEventPresentation = 1u << 3;
+
+constexpr bool cutscene_name_label_uses_pose(bool localEvent, unsigned unsupportedReasons) {
+    return !(unsupportedReasons & kUnsupportedStageTransition) &&
+           (localEvent ||
+            (unsupportedReasons & (kUnsupportedAnimationArchive | kUnsupportedEventPresentation)));
+}
 
 // A requested stage is still live during the native exit walk/fade. Peek is
 // the overlap manager's scene-swap barrier, after the outgoing fade finishes.

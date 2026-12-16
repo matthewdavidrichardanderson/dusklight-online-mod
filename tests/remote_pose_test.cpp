@@ -38,6 +38,18 @@ static_assert(remote_link_transition_hidden(true, true, true)); // scene swap
 static_assert(!remote_link_transition_hidden(false, false, false)); // arrival/cleanup
 static_assert(remote_link_transition_hidden(true, false, false)); // cinematic/warp
 
+using dusklight_online::game::cutscene_name_label_uses_pose;
+using dusklight_online::game::kUnsupportedAnimationArchive;
+using dusklight_online::game::kUnsupportedEventPresentation;
+using dusklight_online::game::kUnsupportedModelRecreation;
+using dusklight_online::game::kUnsupportedStageTransition;
+static_assert(cutscene_name_label_uses_pose(true, 0));
+static_assert(cutscene_name_label_uses_pose(false, kUnsupportedEventPresentation));
+static_assert(cutscene_name_label_uses_pose(false, kUnsupportedAnimationArchive));
+static_assert(!cutscene_name_label_uses_pose(false, kUnsupportedModelRecreation));
+static_assert(!cutscene_name_label_uses_pose(true,
+    kUnsupportedStageTransition | kUnsupportedEventPresentation));
+
 constexpr bool check_event_visibility_lifecycle() {
     dusklight_online::game::RemoteLinkEventVisibility visibility;
     // Dialogue, its one-frame cleanup, then gameplay stay continuously visible.

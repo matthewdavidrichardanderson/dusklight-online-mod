@@ -2,6 +2,7 @@
 #include "dusklight_online/game/chat.hpp"
 #include "dusklight_online/game/chat_emoji.hpp"
 #include "dusklight_online/game/chat_emoji_atlas.hpp"
+#include "dusklight_online/game/remote_visibility.hpp"
 #include "dusklight_online/game/visual_bridge.hpp"
 #include "dusklight_online/logging.hpp"
 
@@ -39,7 +40,6 @@
 #include "JSystem/J3DGraphBase/J3DShape.h"
 #include "SSystem/SComponent/c_math.h"
 #include "d/d_camera.h"
-#include "d/d_msg_object.h"
 #include "dusk/map_loader_definitions.h"
 #include "dusk/multiplayer/remote_link_dummy.hpp"
 #include "f_op/f_op_camera_mng.h"
@@ -868,15 +868,8 @@ NameLabelFontAtlas* get_font_atlas() {
 }
 
 bool labels_allowed() {
-    // Room creation briefly pauses simulation while the world and remote
-    // actors remain visible. Keep their labels attached during that pause.
-    if (!sConnected || !sGameplayReady || !sNameLabelsEnabled || !sRemoteModelEnabled ||
-        dComIfGp_isPauseFlag()) return false;
-    dMsgObject_c* message = dMsgObject_getMsgObjectClass();
-    // Entering a new area displays its title as a place message. It sets the
-    // same "talk now" status as dialogue without obscuring the 3D world.
-    return message == nullptr || message->isPlaceMessage() ||
-           !dMsgObject_isTalkNowCheck();
+    return sConnected && sGameplayReady && sNameLabelsEnabled && sRemoteModelEnabled &&
+           !dComIfGp_isPauseFlag();
 }
 
 void setup_label_gx(NameLabelFontAtlas& atlas) {
@@ -2179,11 +2172,18 @@ void draw_name_labels() {
 
     struct Label { std::string peerId; std::string text; cXyz pos; f32 distance; };
     std::vector<Label> labels;
+    const bool localEvent = dComIfGp_event_runCheck();
     for (const auto& [peerId, pose] : sPoses) {
         if (!pose.valid || pose.ageTicks > 30 || pose.stage != localStage ||
+            pose.room < 0 || pose.room >= 64 ||
             !dComIfGp_roomControl_checkRoomDisp(pose.room)) continue;
         cXyz pos;
-        if (!dusk::multiplayer::get_remote_link_dummy_label_position(peerId, &pos)) continue;
+        if (!dusk::multiplayer::get_remote_link_dummy_label_position(peerId, &pos)) {
+            if (!cutscene_name_label_uses_pose(localEvent, pose.visualUnsupportedReasons)) continue;
+            // An authored motion can hide the dummy while its world position
+            // is still being streamed. Use the actor's usual fallback height.
+            pos.set(pose.x, pose.y + (pose.isWolf ? 46.0f : 82.0f), pose.z);
+        }
         cXyz cameraPos;
         mDoLib_pos2camera(&pos, &cameraPos);
         if (cameraPos.z >= -1.0f) continue;

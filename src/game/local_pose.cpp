@@ -337,11 +337,6 @@ bool build_local_pose(uint32_t sequence, bool manualSyncReady,
                          link->mUpperFrameCtrl[i].getRate(),
                          link->mNowAnmPackUpper[i].getRatio()};
     }
-    enum VisualUnsupportedReason : uint32_t {
-        kUnsupportedStageTransition = 1u << 0,
-        kUnsupportedModelRecreation = 1u << 1,
-        kUnsupportedAnimationArchive = 1u << 2,
-    };
     uint32_t visualUnsupportedReasons = 0;
     if (local_transition_hides_remote_link()) {
         visualUnsupportedReasons |= kUnsupportedStageTransition;

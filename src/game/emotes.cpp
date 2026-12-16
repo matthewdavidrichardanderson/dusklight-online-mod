@@ -5,7 +5,7 @@
 #include "JSystem/J3DGraphAnimator/J3DJoint.h"
 #include "JSystem/J3DGraphAnimator/J3DModel.h"
 #include "m_Do/m_Do_mtx.h"
-#include "mods/svc/interp.h"
+#include "dusk/frame_interpolation.h"
 #include "fireball_service.h"
 
 #include <nlohmann/json.hpp>
@@ -63,11 +63,11 @@ bool audio_available() {
 
 // Frame interpolation captured the pre-emote matrices during calc().
 void record_skin(J3DModel* body) {
-    if (svc_interp == nullptr) return;
+    if (!dusk::frame_interp::can_record_matrices()) return;
     J3DModelData* data = body->getModelData();
-    for (u16 i = 0; i < data->getJointNum(); ++i) svc_interp->record_mtx(mod_ctx, body->getAnmMtx(i));
+    for (u16 i = 0; i < data->getJointNum(); ++i) dusk::frame_interp::record_mtx(body->getAnmMtx(i));
     for (u16 i = 0; i < data->getWEvlpMtxNum(); ++i)
-        svc_interp->record_mtx(mod_ctx, body->getWeightAnmMtx(i));
+        dusk::frame_interp::record_mtx(body->getWeightAnmMtx(i));
 }
 
 void visit(J3DJoint* joint, int parent, std::array<int16_t, kJoints>& parents,

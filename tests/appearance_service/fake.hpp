@@ -15,7 +15,8 @@ namespace mods {
 template<class T> T arg(void* args,int n) {return *static_cast<T*>(static_cast<void**>(args)[n]);}
 inline int set_error(ModError*,int result,const char*){return result;}
 namespace hook {
-template<class T,class F> int add_pre(F){return MOD_OK;}
+inline unsigned preHookCount = 0;
+template<class T,class F> int add_pre(F){++preHookCount;return MOD_OK;}
 template<class T> void uninstall(){}
 }}
 struct base_process_class{};
@@ -28,9 +29,6 @@ struct J3DTexture {std::vector<Image> images; std::vector<void*> pointers;
 struct J3DModelData {JUTNameTab names;J3DTexture textures;
  JUTNameTab* getTextureName(){return &names;} J3DTexture* getTexture(){return &textures;}};
 class J3DModel {public: J3DModelData data;J3DModelData* getModelData(){return &data;}};
-class daAlink_c {public:unsigned mClothesChangeWaitTimer=0;bool wolf=false;
- J3DModel* mpLinkModel=nullptr;J3DModel* mpLinkHatModel=nullptr;
- bool checkWolf(){return wolf;} void draw(){} void loadModelDVD(){} };
 constexpr unsigned GX_TF_RGBA8=6;
 using TextureReplacementHandle=uint64_t;
 struct TextureKey {const void* pointer;};

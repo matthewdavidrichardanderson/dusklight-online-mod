@@ -50,45 +50,24 @@ int main(){
  check(peer_zora_color("one")==0xabcdef,"independent peer Zora Armour");
  forget_peer("one");check(peer_color("one")==default_color,"disconnected peer resets to original");
  shutdown();check(saved.empty(),"unload removes every handle");
- // Exercise the installed hook callbacks, including a dangling model pointer
- // during asynchronous outfit loading: none may dereference that model.
- daAlink_c link;link.mpLinkModel=&a;
- daAlink_c* linkArg=&link;void* args[]={&linkArg};
- draw_pre(nullptr,args,nullptr,nullptr);
- check(saved.empty(),"offline draw leaves native texture selection intact");
+ check(initialize(nullptr)==MOD_OK && mods::hook::preHookCount==1,
+       "only the process-delete hook is installed");
  set_lobby_active(true);
- set_local(0x123456,0x654321,0xabcdef);draw_pre(nullptr,args,nullptr,nullptr);
- check(saved.size()==1,"local draw registers outfit");
- const auto outfitHandle=serial;
- set_local(0xff0000,0x654321,0xabcdef);draw_pre(nullptr,args,nullptr,nullptr);
- check(serial==outfitHandle && local_color()==0xff0000,"marker-only change does not upload outfit");
- set_local(0xff0000,default_color,0xabcdef);draw_pre(nullptr,args,nullptr,nullptr);
- check(saved.rbegin()->second.pixels==original && local_color()==0xff0000,"outfit reset preserves marker choice");
+ set_local(0x123456,0x654321,0xabcdef);
+ check(saved.empty() && local_color()==0x123456 && local_outfit_color()==0x654321 &&
+       local_zora_color()==0xabcdef,"local appearance preferences are stored without a texture override");
  apply(&b,0x123456,default_color,&b,nullptr);
  set_lobby_active(false);
- check(saved.empty(),"leaving lobby releases local and remote overrides immediately");
- draw_pre(nullptr,args,nullptr,nullptr);
+ check(saved.empty(),"leaving lobby releases remote overrides immediately");
  apply(&b,0x123456,default_color,&b,nullptr);
  check(saved.empty(),"offline draws cannot recreate overrides");
- check(local_color()==0xff0000 && local_outfit_color()==default_color &&
+ check(local_color()==0x123456 && local_outfit_color()==0x654321 &&
        local_zora_color()==0xabcdef,"leaving preserves saved choices");
  set_lobby_active(true);
- draw_pre(nullptr,args,nullptr,nullptr);
- check(saved.size()==1,"rejoining restores selected outfit override");
- link.mClothesChangeWaitTimer=3;
- change_pre(nullptr,args,nullptr,nullptr);
- check(saved.empty(),"model-change hook releases before archive free");
- link.mpLinkModel=reinterpret_cast<J3DModel*>(uintptr_t(1));
- draw_pre(nullptr,args,nullptr,nullptr);
- check(saved.empty(),"draw avoids freed models during load wait");
- link.mClothesChangeWaitTimer=0;link.mpLinkModel=&a;
- draw_pre(nullptr,args,nullptr,nullptr);
- check(saved.size()==1,"same texture address reload registers afresh");
- link.wolf=true;link.mpLinkModel=reinterpret_cast<J3DModel*>(uintptr_t(1));
- draw_pre(nullptr,args,nullptr,nullptr);
- check(saved.empty(),"wolf transition avoids old human model");
- link.wolf=false;link.mpLinkModel=&a;draw_pre(nullptr,args,nullptr,nullptr);
- auto* process=reinterpret_cast<base_process_class*>(&link);void* deleteArgs[]={&process};
+ base_process_class remoteProcess;
+ apply(&remoteProcess,0x123456,default_color,&b,nullptr);
+ check(saved.size()==1,"rejoining restores remote outfit overrides");
+ auto* process=&remoteProcess;void* deleteArgs[]={&process};
  delete_pre(nullptr,deleteArgs,nullptr,nullptr);
  check(saved.empty(),"process-delete hook releases actor registrations");
  delete_pre(nullptr,deleteArgs,nullptr,nullptr);
