@@ -39,7 +39,6 @@
 #include "JSystem/J3DGraphBase/J3DShape.h"
 #include "SSystem/SComponent/c_math.h"
 #include "d/d_camera.h"
-#include "d/d_msg_object.h"
 #include "dusk/map_loader_definitions.h"
 #include "dusk/multiplayer/remote_link_dummy.hpp"
 #include "f_op/f_op_camera_mng.h"
@@ -868,15 +867,8 @@ NameLabelFontAtlas* get_font_atlas() {
 }
 
 bool labels_allowed() {
-    // Room creation briefly pauses simulation while the world and remote
-    // actors remain visible. Keep their labels attached during that pause.
-    if (!sConnected || !sGameplayReady || !sNameLabelsEnabled || !sRemoteModelEnabled ||
-        dComIfGp_isPauseFlag()) return false;
-    dMsgObject_c* message = dMsgObject_getMsgObjectClass();
-    // Entering a new area displays its title as a place message. It sets the
-    // same "talk now" status as dialogue without obscuring the 3D world.
-    return message == nullptr || message->isPlaceMessage() ||
-           !dMsgObject_isTalkNowCheck();
+    return sConnected && sGameplayReady && sNameLabelsEnabled && sRemoteModelEnabled &&
+           !dComIfGp_isPauseFlag();
 }
 
 void setup_label_gx(NameLabelFontAtlas& atlas) {
