@@ -4166,6 +4166,7 @@ void GameAdapter::update(bool syncFlagsEnabled, bool syncWorldEnabled, bool remo
             }
         }
     } else {
+        discard_paused_pose_after_resume();
         dusk::multiplayer::destroy_all_remote_link_dummies();
     }
     update_remote_tbox_animations(stage_ready() && !opening_or_title_active());

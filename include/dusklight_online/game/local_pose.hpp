@@ -28,5 +28,6 @@ bool build_local_pose(uint32_t sequence, bool manualSyncReady,
 bool matrix_streaming_enabled();
 void capture_semantic_midna(nlohmann::json& state, daAlink_c& link);
 void reset_local_pose_state();
+void discard_paused_pose_after_resume();
 
 }  // namespace dusklight_online::game

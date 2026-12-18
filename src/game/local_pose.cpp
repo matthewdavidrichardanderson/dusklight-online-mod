@@ -263,6 +263,10 @@ json audio_json(const std::vector<dusk::multiplayer::RemoteAudioEvent>& events) 
 
 }  // namespace
 
+static bool gameplay_paused() {
+    return dComIfGp_isPauseFlag() || dMeter2Info_getPauseStatus() != 0;
+}
+
 bool build_local_pose(uint32_t sequence, bool manualSyncReady,
                       bool matrixStreamingEnabled, bool sendMidna, json& poseMessage,
                       LocalPoseDiagnostics* diagnostics) {
@@ -276,7 +280,7 @@ bool build_local_pose(uint32_t sequence, bool manualSyncReady,
     // equipment preview. Those coordinates are menu-space, not a gameplay
     // teleport. Keep publishing the last world pose so other players see Link
     // freeze in place for the duration of the menu.
-    if (dComIfGp_isPauseFlag() || dMeter2Info_getPauseStatus() != 0) {
+    if (gameplay_paused()) {
         if (sLastGameplayPose.is_null()) return false;
         (void)drain_local_audio_events();
         poseMessage = sLastGameplayPose;
@@ -1070,11 +1074,18 @@ bool matrix_streaming_enabled() {
     return enabled;
 }
 
+void discard_paused_pose_after_resume() {
+    if (gameplay_paused()) return;
+    sLastGameplayPose = json();
+    sLastGameplayPoseDiagnostics = {};
+}
+
 void reset_local_pose_state() {
     sWaterDropState = {};
     sWeightStates = {};
-    sLastGameplayPose = json();
-    sLastGameplayPoseDiagnostics = {};
+    // A reconnect can happen during a pause, when no new world pose can be
+    // captured. Keep the frozen one so Link does not vanish for other players.
+    discard_paused_pose_after_resume();
     sLocalTransformObserved = false;
     sLocalTransformFromWolf = false;
     sLocalTransformToWolf = false;
