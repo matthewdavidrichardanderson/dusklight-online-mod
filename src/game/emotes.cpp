@@ -33,6 +33,7 @@ struct Remote {
     float fps = 0.0f;
     uint32_t frameCount = 0;
     float walkBlend = 0.0f;
+    bool loops = true;
     FireballBody body{};
 };
 
@@ -59,6 +60,20 @@ void go_idle(const std::string& peerId, Remote& remote) {
 bool audio_available() {
     return fireball_api != nullptr && SERVICE_HAS(fireball_api, FireballService, audio) &&
            fireball_api->audio != nullptr;
+}
+
+// Emote Wheel 1.2 names dances by key, so peers with different dance sets still agree.
+// Older versions lack these calls and keep the numeric ID path.
+bool keys_available() {
+    return fireball_api != nullptr && SERVICE_HAS(fireball_api, FireballService, info) &&
+           fireball_api->key_of != nullptr && fireball_api->find != nullptr &&
+           fireball_api->info != nullptr;
+}
+
+bool dance_loops(int32_t id) {
+    FireballInfo info{};
+    if (keys_available() && fireball_api->info(id, &info) == MOD_OK) return info.loops != 0;
+    return id != FB_SIX;
 }
 
 // Frame interpolation captured the pre-emote matrices during calc().
@@ -89,6 +104,9 @@ void write_local(nlohmann::json& state) {
     if (!sLocalDancing) return;
     state["emote"] = {local.id, local.generation, local.elapsedSeconds, local.frame,
                       local.frameCount, local.fps, local.walkBlend};
+    char key[32] = {};
+    if (keys_available() && fireball_api->key_of(local.id, key, sizeof key) == MOD_OK && key[0])
+        state["emote_key"] = key;
 }
 
 void receive(const std::string& peerId, const nlohmann::json& state, double delaySeconds) {
@@ -111,6 +129,16 @@ void receive(const std::string& peerId, const nlohmann::json& state, double dela
         frame < 0 || frame > frameCount) {
         return;
     }
+    // A key, when both sides have one, picks this machine's copy of the dance. A dance that
+    // is not installed here is shown as idle rather than as whatever shares its number.
+    int32_t localId = int32_t(id);
+    const auto key = state.find("emote_key");
+    if (key != state.end() && key->is_string() && key->get_ref<const std::string&>().size() < 32 &&
+        keys_available() &&
+        fireball_api->find(key->get_ref<const std::string&>().c_str(), &localId) != MOD_OK) {
+        if (found != sRemotes.end() && found->second.id != FB_IDLE) go_idle(peerId, found->second);
+        return;
+    }
     if (found == sRemotes.end()) found = sRemotes.emplace(peerId, Remote{}).first;
     Remote& remote = found->second;
     const double at = now() - std::max(0.0, delaySeconds);
@@ -118,14 +146,15 @@ void receive(const std::string& peerId, const nlohmann::json& state, double dela
     remote.fps = float(fps);
     remote.frameCount = uint32_t(frameCount);
     remote.walkBlend = std::clamp(float(e[6].get<double>()), 0.0f, 1.0f);
-    if (remote.id != int32_t(id) || remote.generation != uint32_t(generation)) {
-        remote.id = int32_t(id);
+    if (remote.id != localId || remote.generation != uint32_t(generation)) {
+        remote.id = localId;
         remote.generation = uint32_t(generation);
+        remote.loops = dance_loops(localId);
         remote.start = at - elapsed;
         return;
     }
     double target = frame;
-    if (remote.id != FB_SIX) {
+    if (remote.loops) {
         const double predicted = (at - remote.start) * fps;
         target += std::round((predicted - frame) / frameCount) * frameCount;
     }
@@ -162,7 +191,7 @@ void update_audio(const std::function<Listener(const std::string&)>& listener) {
         }
         const Listener ear = listener(peerId);
         Clip clip;
-        clip.loops = remote.id != FB_SIX;
+        clip.loops = remote.loops;
         if (ear.gain <= 0.0f ||
             fireball_api->audio(remote.id, &clip.samples, &clip.frames, &clip.rate,
                                 &clip.channels) != MOD_OK) {

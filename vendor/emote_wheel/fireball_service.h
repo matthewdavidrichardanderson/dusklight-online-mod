@@ -25,6 +25,12 @@ struct FireballBody {
   }
  }
 };
+// 1.2: what a receiver needs to play a dance it did not start itself.
+struct FireballInfo {
+ uint32_t frameCount;
+ uint32_t loops; // 0 for a dance that plays once
+ double duration;
+};
 struct FireballService {
  ServiceHeader header;
  ModResult (*local)(FireballState*);
@@ -36,8 +42,14 @@ struct FireballService {
  // Loop over frameCount except FB_SIX, which ends after one pass.
  ModResult (*audio)(int32_t id,const int16_t** samples,uint32_t* frameCount,
                     uint32_t* sampleRate,uint32_t* channels);
+ // 1.2, game thread only. IDs are local to each machine; keys are stable dance names
+ // (a-z, 0-9, '_', '-', '.', at most 31 bytes). find returns MOD_UNAVAILABLE when the
+ // dance is not installed here.
+ ModResult (*key_of)(int32_t id,char* key,uint32_t size);
+ ModResult (*find)(const char* key,int32_t* id);
+ ModResult (*info)(int32_t id,FireballInfo* out);
 };
-MOD_DECLARE_SERVICE(FireballService, fireball_api, FIREBALL_SERVICE_ID, 1, 1);
+MOD_DECLARE_SERVICE(FireballService, fireball_api, FIREBALL_SERVICE_ID, 1, 2);
 // Consumer, in exactly one .cpp: IMPORT_OPTIONAL_SERVICE_VERSION(FireballService, fireball_api, 0);
 // If absent, skip the override. Call play each render using elapsed * fps.
 // Stop on idle, disconnect, body replacement or missing service (clear the slot).
