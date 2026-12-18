@@ -5,6 +5,7 @@
 #include "JSystem/J3DGraphAnimator/J3DJoint.h"
 #include "JSystem/J3DGraphAnimator/J3DModel.h"
 #include "m_Do/m_Do_mtx.h"
+#include "mods/svc/host.h"
 #include "mods/svc/interp.h"
 #include "fireball_service.h"
 
@@ -17,7 +18,10 @@
 #include <map>
 #include <vector>
 
-IMPORT_OPTIONAL_SERVICE_VERSION(FireballService, fireball_api, 0);
+// Looked up at run time rather than imported, so Emote Wheel is not listed as a
+// dependency. The loader may therefore unload it while Online keeps running: call
+// refresh_service() before every use and never keep the pointer across frames.
+const FireballService* fireball_api = nullptr;
 
 namespace dusklight_online::game::emotes {
 namespace {
@@ -49,6 +53,20 @@ double now() {
 void release(Remote& remote) {
     if (remote.body.model != nullptr && fireball_api != nullptr) fireball_api->stop(&remote.body);
     remote.body.model = nullptr;
+}
+
+void refresh_service() {
+    const void* service = nullptr;
+    if (svc_host->get_service(mod_ctx, FIREBALL_SERVICE_ID, 1, 0, &service) != MOD_OK)
+        service = nullptr;
+    const auto* current = static_cast<const FireballService*>(service);
+    if (current == fireball_api) return;
+    // The old instance is gone, so drop its state without calling into it. Dance IDs
+    // belong to that instance too; the next pose from each peer resolves them again.
+    fireball_api = current;
+    sRemotes.clear();
+    audio_stop_all();
+    sLocalDancing = false;
 }
 
 void go_idle(const std::string& peerId, Remote& remote) {
@@ -98,6 +116,7 @@ void visit(J3DJoint* joint, int parent, std::array<int16_t, kJoints>& parents,
 }  // namespace
 
 void write_local(nlohmann::json& state) {
+    refresh_service();
     FireballState local{};
     sLocalDancing = fireball_api != nullptr && fireball_api->local(&local) == MOD_OK &&
                     local.id >= 0 && local.fps > 0.0f && local.frameCount > 0;
@@ -110,6 +129,7 @@ void write_local(nlohmann::json& state) {
 }
 
 void receive(const std::string& peerId, const nlohmann::json& state, double delaySeconds) {
+    refresh_service();
     const auto emote = state.find("emote");
     auto found = sRemotes.find(peerId);
     const bool valid = emote != state.end() && emote->is_array() && emote->size() == 7 &&
@@ -163,6 +183,7 @@ void receive(const std::string& peerId, const nlohmann::json& state, double dela
 }
 
 void forget(const std::string& peerId) {
+    refresh_service();
     const auto found = sRemotes.find(peerId);
     if (found == sRemotes.end()) return;
     go_idle(peerId, found->second);
@@ -170,6 +191,7 @@ void forget(const std::string& peerId) {
 }
 
 void reset() {
+    refresh_service();
     for (auto& [peerId, remote] : sRemotes) release(remote);
     sRemotes.clear();
     audio_stop_all();
@@ -181,6 +203,7 @@ void set_volume(float volume) {
 }
 
 void update_audio(const std::function<Listener(const std::string&)>& listener) {
+    refresh_service();
     const double t = now();
     const bool available = audio_available();
     for (auto& [peerId, remote] : sRemotes) {
@@ -203,6 +226,7 @@ void update_audio(const std::function<Listener(const std::string&)>& listener) {
 }
 
 void apply_body(fopAc_ac_c* actor, J3DModel* body) {
+    if (!sRemotes.empty()) refresh_service();
     std::string peerId;
     if (actor == nullptr || body == nullptr || sRemotes.empty() ||
         !dusk::multiplayer::get_remote_link_dummy_peer_id_for_actor(actor, &peerId)) {
