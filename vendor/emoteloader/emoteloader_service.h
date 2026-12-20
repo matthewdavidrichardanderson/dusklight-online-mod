@@ -1,10 +1,10 @@
 #pragma once
 #include <mods/service.hpp>
-#define FIREBALL_SERVICE_ID "local.fireball.emotes"
-enum FireballId { FB_IDLE=-1, FB_FIREBALL=0, FB_GANGNAM=1, FB_GRIDDY=3,
- FB_SWING=4, FB_SIX=5, FB_ENTRANCED=6, FB_MACARENA=7 };
+#define EMOTELOADER_SERVICE_ID "emoteloader.emotes"
+enum EmoteLoaderId { EL_IDLE=-1, EL_FIREBALL=0, EL_GANGNAM=1, EL_GRIDDY=3,
+ EL_SWING=4, EL_SIX=5, EL_ENTRANCED=6, EL_MACARENA=7 };
 // Game thread only. Never send pointers or native structs over the network.
-struct FireballState {
+struct EmoteLoaderState {
  int32_t id;
  uint32_t generation; // changes on every start, including a restart of the same ID
  float frame, fps, speed, walkBlend; // speed is travel cap, not animation rate
@@ -13,7 +13,7 @@ struct FireballState {
 };
 // One zero-initialized override per remote body, owned by the caller.
 // Apply after composing each normal joint local matrix, before parent concatenation.
-struct FireballBody {
+struct EmoteLoaderBody {
  const void* model;
  float rotation[35][3][3], root[3], hem[8][3];
  void apply(const void* body,unsigned joint,float (*local)[4]) const {
@@ -26,20 +26,20 @@ struct FireballBody {
  }
 };
 // 1.2: what a receiver needs to play a dance it did not start itself.
-struct FireballInfo {
+struct EmoteLoaderInfo {
  uint32_t frameCount;
  uint32_t loops; // 0 for a dance that plays once
  double duration;
 };
-struct FireballService {
+struct EmoteLoaderService {
  ServiceHeader header;
- ModResult (*local)(FireballState*);
+ ModResult (*local)(EmoteLoaderState*);
  // Frame is fractional, in this motion's native units. Looping clips wrap.
- ModResult (*play)(FireballBody*,const void* model,int32_t id,double frame,float walkBlend);
- ModResult (*stop)(FireballBody*);
- // 1.1, game thread only. Read-only interleaved PCM16 until Fireball shutdown.
+ ModResult (*play)(EmoteLoaderBody*,const void* model,int32_t id,double frame,float walkBlend);
+ ModResult (*stop)(EmoteLoaderBody*);
+ // 1.1, game thread only. Read-only interleaved PCM16 until EmoteLoader shutdown.
  // Frame count is per channel. Sample zero corresponds to motion frame zero.
- // Loop over frameCount except FB_SIX, which ends after one pass.
+ // Loop over frameCount except EL_SIX, which ends after one pass.
  ModResult (*audio)(int32_t id,const int16_t** samples,uint32_t* frameCount,
                     uint32_t* sampleRate,uint32_t* channels);
  // 1.2, game thread only. IDs are local to each machine; keys are stable dance names
@@ -47,9 +47,9 @@ struct FireballService {
  // dance is not installed here.
  ModResult (*key_of)(int32_t id,char* key,uint32_t size);
  ModResult (*find)(const char* key,int32_t* id);
- ModResult (*info)(int32_t id,FireballInfo* out);
+ ModResult (*info)(int32_t id,EmoteLoaderInfo* out);
 };
-MOD_DECLARE_SERVICE(FireballService, fireball_api, FIREBALL_SERVICE_ID, 1, 2);
-// Consumer, in exactly one .cpp: IMPORT_OPTIONAL_SERVICE_VERSION(FireballService, fireball_api, 0);
+MOD_DECLARE_SERVICE(EmoteLoaderService, emoteloader_api, EMOTELOADER_SERVICE_ID, 1, 2);
+// Consumer, in exactly one .cpp: IMPORT_OPTIONAL_SERVICE_VERSION(EmoteLoaderService, emoteloader_api, 0);
 // If absent, skip the override. Call play each render using elapsed * fps.
 // Stop on idle, disconnect, body replacement or missing service (clear the slot).

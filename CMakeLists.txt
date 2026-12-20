@@ -429,7 +429,7 @@ target_include_directories(dusklight_online PRIVATE
     include
     src
     vendor/stb
-    vendor/emote_wheel
+    vendor/emoteloader
     "${DUSKLIGHT_ONLINE_SDL3_INCLUDE_DIR}"
     "${DUSKLIGHT_ONLINE_GENERATED_INCLUDE_DIR}"
     "${DUSKLIGHT_ONLINE_GENERATED_SOURCE_DIR}"
