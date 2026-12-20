@@ -1139,7 +1139,7 @@ ModResult OnlineApp::register_config(ModError* error) {
         StringVar{"public-host", "127.0.0.1", &config_.publicHost},
         StringVar{"direct-invite", "", &config_.directInvite},
         StringVar{"relay-code", "", &config_.relayCode},
-        StringVar{"relay-room", "Lobby", &config_.relayRoom},
+        StringVar{"relay-room", "", &config_.relayRoom},
         StringVar{"relay-password", "", &config_.lobbyCode},
         StringVar{"voice-input", "", &config_.voiceInput},
     };

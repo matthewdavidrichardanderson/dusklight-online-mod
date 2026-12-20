@@ -2,6 +2,7 @@
 
 #include "dusk/multiplayer/multiplayer.hpp"
 
+#include <array>
 #include <mods/api.h>
 
 #include <cstdint>
@@ -62,6 +63,7 @@ void update_visual_overlays(
     const ProgressionPromptView& progressionPrompt);
 void push_online_notification(std::string text, float durationSeconds = 5.0f,
                               bool warning = false);
+void set_dance_prompt(std::optional<std::array<float, 3>> position);
 void set_speedrun_prompt(const SpeedrunPromptView& prompt);
 void push_online_player_notification(std::string playerName, std::string itemName,
                                      std::string checkName, uint32_t color,

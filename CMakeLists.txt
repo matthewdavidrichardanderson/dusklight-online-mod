@@ -1,5 +1,6 @@
 cmake_minimum_required(VERSION 3.26)
 project(dusklight_online LANGUAGES C CXX)
+set(CMAKE_CXX_STANDARD 23)
 find_package(Threads REQUIRED)
 link_libraries(Threads::Threads)
 
@@ -258,6 +259,11 @@ configure_file(
     COPYONLY
 )
 configure_file(
+    "${CMAKE_CURRENT_SOURCE_DIR}/res/Inter-Bold.ttf"
+    "${DUSKLIGHT_ONLINE_GENERATED_RES_DIR}/Inter-Bold.ttf"
+    COPYONLY
+)
+configure_file(
     "${CMAKE_CURRENT_SOURCE_DIR}/res/FONT_LICENSES.txt"
     "${DUSKLIGHT_ONLINE_GENERATED_RES_DIR}/FONT_LICENSES.txt"
     COPYONLY
@@ -345,7 +351,20 @@ if (DUSKLIGHT_ONLINE_REMOTE_EMOTE_OFFSET EQUAL -1)
 endif ()
 string(REPLACE
     "${DUSKLIGHT_ONLINE_REMOTE_EMOTE_CALL}"
-    "    dusklight_online::game::emotes::apply_body(this, mpBodyModel);\n${DUSKLIGHT_ONLINE_REMOTE_EMOTE_CALL}"
+    "    const cXyz receivedBodyRoot = mRemoteBodyRoot;\n    dusklight_online::game::emotes::apply_body(this, mpBodyModel, &mRemoteBodyRoot);\n${DUSKLIGHT_ONLINE_REMOTE_EMOTE_CALL}\n    mRemoteBodyRoot = receivedBodyRoot;"
+    DUSKLIGHT_ONLINE_REMOTE_LINK_SOURCE
+    "${DUSKLIGHT_ONLINE_REMOTE_LINK_SOURCE}"
+)
+set(DUSKLIGHT_ONLINE_REMOTE_ROOT_CALL
+    "    const cXyz delta(target.x - interpolatedRoot[0][3],")
+string(FIND "${DUSKLIGHT_ONLINE_REMOTE_LINK_SOURCE}"
+    "${DUSKLIGHT_ONLINE_REMOTE_ROOT_CALL}" DUSKLIGHT_ONLINE_REMOTE_ROOT_OFFSET)
+if (DUSKLIGHT_ONLINE_REMOTE_ROOT_OFFSET EQUAL -1)
+    message(FATAL_ERROR "Pinned Remote Link root presentation site changed; refusing a stale adaptation")
+endif ()
+string(REPLACE
+    "${DUSKLIGHT_ONLINE_REMOTE_ROOT_CALL}"
+    "    dusklight_online::game::emotes::present_root(this, std::clamp(dusk::frame_interp::get_interpolation_step(), 0.0f, 1.0f), &target);\n${DUSKLIGHT_ONLINE_REMOTE_ROOT_CALL}"
     DUSKLIGHT_ONLINE_REMOTE_LINK_SOURCE
     "${DUSKLIGHT_ONLINE_REMOTE_LINK_SOURCE}"
 )
@@ -457,7 +476,7 @@ target_include_directories(dusklight_online PRIVATE
     include
     src
     vendor/stb
-    vendor/fireball
+    vendor/emoteloader
     "${DUSKLIGHT_ONLINE_SDL3_INCLUDE_DIR}"
     "${DUSKLIGHT_ONLINE_GENERATED_INCLUDE_DIR}"
     "${DUSKLIGHT_ONLINE_GENERATED_SOURCE_DIR}"

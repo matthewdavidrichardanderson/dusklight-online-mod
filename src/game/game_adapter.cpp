@@ -3999,6 +3999,23 @@ void GameAdapter::update(bool syncFlagsEnabled, bool syncWorldEnabled, bool remo
         ear.pan = voice_pan(position);
         return ear;
     });
+    std::string joinPeer;
+    if (const auto local = voice_position();
+        local && status.welcomed && !progressionPrompt_.active && !progressionPromptsSuppressed_ &&
+        !dComIfGp_event_runCheck()) {
+        joinPeer = emotes::offer_join([&](const std::string& peerId) {
+            const auto shown = presentedPoses_.find(peerId);
+            if (shown == presentedPoses_.end() || !shown->second.valid ||
+                shown->second.stage != local->stageName) return -1.0f;
+            const float dx = shown->second.x - local->x;
+            const float dy = shown->second.y - local->y;
+            const float dz = shown->second.z - local->z;
+            return std::sqrt(dx * dx + dy * dy + dz * dz);
+        });
+    }
+    const auto joinPose = presentedPoses_.find(joinPeer);
+    set_dance_prompt(joinPeer.empty() || joinPose == presentedPoses_.end() ? std::nullopt :
+        std::optional(std::array{joinPose->second.x, joinPose->second.y, joinPose->second.z}));
     // The remote-model option controls what this client receives/renders. It
     // must not stop this client's own pose/audio stream: other peers can still
     // have their models enabled and need our state.
@@ -4166,6 +4183,7 @@ void GameAdapter::update(bool syncFlagsEnabled, bool syncWorldEnabled, bool remo
             }
         }
     } else {
+        discard_paused_pose_after_resume();
         dusk::multiplayer::destroy_all_remote_link_dummies();
     }
     update_remote_tbox_animations(stage_ready() && !opening_or_title_active());
@@ -4734,8 +4752,11 @@ ApplyResult GameAdapter::consume_udp(const net::Event& event) {
         }
         auto& playback = posePlayback_[event.peerId];
         playback.push(pose.sequence, pose);
+        const auto latency = current_peer_latency_ms(event.peerId, std::chrono::steady_clock::now());
         emotes::receive(event.peerId, expandedMessage.at("state"),
-                        playback.delay_ticks() / 30.0);
+                        latency ? std::optional(*latency / 2000.0) : std::nullopt,
+                        playback.delay_ticks() / 30.0,
+                        pose.bodyRootValid ? std::optional(pose.bodyRootY - pose.y) : std::nullopt);
         peerPoses_[event.peerId] = std::move(pose);
         return ApplyResult::Applied;
     }
