@@ -999,6 +999,14 @@ bool build_local_pose(uint32_t sequence, bool manualSyncReady,
         }
         if (effect != SpinEffect::None) state["spin_fx"] = {int(effect), left};
     }
+    if (semanticGameplay && (link->checkFreezeDamage() || link->getIceDamageWaitTimer() != 0)) {
+        const bool frozen = link->checkFreezeDamage();
+        const bool iceBlock = frozen && (link->mProcID == daAlink_c::PROC_DAMAGE ||
+                                         link->mProcID == daAlink_c::PROC_SWIM_FREEZE_RETURN ||
+                                         link->mProcID == daAlink_c::PROC_WOLF_DAMAGE);
+        state["freeze_fx"] = {link->tevStr.TevColor.r, link->tevStr.TevColor.g,
+                              link->tevStr.TevColor.b, frozen, iceBlock};
+    }
     if (semanticGameplay && boomerangVisualValid) {
         json boomerang = {{"link_anchored", boomerangLinkAnchored}};
         if (!boomerangLinkAnchored) {

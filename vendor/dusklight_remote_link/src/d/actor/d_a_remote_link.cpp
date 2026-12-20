@@ -8126,6 +8126,10 @@ int daRemoteLink_c::Draw() {
         tevStr.TevColor.r = transformColor;
         tevStr.TevColor.g = transformColor;
         tevStr.TevColor.b = transformColor;
+    } else if (mFreeze) {
+        tevStr.TevColor.r = mFreeze->r;
+        tevStr.TevColor.g = mFreeze->g;
+        tevStr.TevColor.b = mFreeze->b;
     }
     applyRemoteTransformMaterialColor(mRemoteTransformEffectActive);
     const bool drawHumanShadowMidna =

@@ -88,6 +88,7 @@ public:
                                       s16 i_stopTime, f32 i_itemFrame,
                                       f32 i_tipFrame, f32 i_subTipFrame);
     void setRemoteSpinEffect(dusk::multiplayer::SpinEffect effect, bool left);
+    void setRemoteFreeze(const std::optional<dusk::multiplayer::FreezeVisual>& freeze);
     void setRemoteBoomerangVisualState(bool i_valid, bool i_linkAnchored,
                                        const std::optional<dusk::multiplayer::BoomerangWind>& wind,
                                        const cXyz& i_pos, const csXyz& i_angle);
@@ -308,6 +309,7 @@ private:
     void updateWind(bool presentation);
     void stopWind();
     void updateActionEffects();
+    void updateFreezeEffect();
     void stopActionEffects();
     void updateRemoteBoomerangVisual(bool i_presentation);
     void updateRemoteCopyRodVisual(bool i_presentation);
@@ -697,6 +699,9 @@ private:
     dusk::multiplayer::SpinEffect mSpinEffect = dusk::multiplayer::SpinEffect::None;
     bool mSpinLeft = false;
     std::array<u32, 6> mSpinEmitters{};
+    std::optional<dusk::multiplayer::FreezeVisual> mFreeze;
+    bool mFreezeShown = false;
+    std::array<u32, 1> mFreezeEmitter{};
     std::array<u32, 3> mWindEmitters{};
     J3DModel* mpWindModel = nullptr;
     J3DAnmTextureSRTKey* mpWindTexture = nullptr;

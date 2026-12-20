@@ -1010,6 +1010,20 @@ bool decode_peer_pose(const json& message, const std::string& peerId,
             pose.spinEffect = static_cast<SpinEffect>(fx[0].get<int>());
             pose.spinLeft = fx[1].get<bool>();
         }
+        pose.freeze.reset();
+        if (state.contains("freeze_fx")) {
+            const auto& fx = state.at("freeze_fx");
+            if (!fx.is_array() || fx.size() != 5 || !fx[3].is_boolean() || !fx[4].is_boolean() ||
+                !std::all_of(fx.begin(), fx.begin() + 3, [](const json& c) {
+                    return c.is_number_integer() && c.get<int>() >= -1024 && c.get<int>() <= 1023;
+                })) {
+                error = "invalid freeze effect";
+                return false;
+            }
+            pose.freeze = dusk::multiplayer::FreezeVisual{
+                fx[0].get<int16_t>(), fx[1].get<int16_t>(), fx[2].get<int16_t>(),
+                fx[3].get<bool>(), fx[4].get<bool>()};
+        }
         pose.boomerangWind.reset();
         pose.boomerangVisualValid = false;
         if (state.contains("boomerang_visual")) {

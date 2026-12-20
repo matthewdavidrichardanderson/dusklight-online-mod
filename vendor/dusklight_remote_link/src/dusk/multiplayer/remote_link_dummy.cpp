@@ -1438,6 +1438,8 @@ void sync_remote_link_actor_dummies(const std::map<std::string, PeerPoseSnapshot
         actor->setRemotePose(presentedActorPos, presentedAngleY, static_cast<s8>(pose.room));
         actor->setRemoteSpinEffect(presentationMode == ReceiverPresentationMode::SemanticGameplay ?
             pose.spinEffect : SpinEffect::None, pose.spinLeft);
+        actor->setRemoteFreeze(presentationMode == ReceiverPresentationMode::SemanticGameplay ?
+            pose.freeze : std::nullopt);
         actor->setSemanticMidna(
             presentationMode == ReceiverPresentationMode::SemanticGameplay &&
                     display_remote_midna_enabled() ?

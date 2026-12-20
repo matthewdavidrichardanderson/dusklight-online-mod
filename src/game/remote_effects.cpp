@@ -61,6 +61,9 @@ void daRemoteLink_c::stopWind() {
 
 void daRemoteLink_c::stopActionEffects() {
     setRemoteSpinEffect(SpinEffect::None, false);
+    stopEmitters(mFreezeEmitter);
+    mFreeze.reset();
+    mFreezeShown = false;
     if (mWind) stopWind();
 }
 
@@ -70,7 +73,44 @@ void daRemoteLink_c::setRemoteSpinEffect(SpinEffect effect, bool left) {
     mSpinLeft = left;
 }
 
+void daRemoteLink_c::setRemoteFreeze(const std::optional<dusk::multiplayer::FreezeVisual>& freeze) {
+    mFreeze = freeze;
+}
+
+void daRemoteLink_c::updateFreezeEffect() {
+    const bool wolf = mVisualState.form == FORM_WOLF;
+    if (!mpBodyModel) {
+        stopEmitters(mFreezeEmitter);
+        mFreezeShown = false;
+        return;
+    }
+    cXyz pos;
+    if (mFreeze && mFreeze->frozen) {
+        if (mFreeze->iceBlock) {
+            static const Vec humanScale = {1.0f, 1.8f, 1.0f};
+            static const Vec wolfScale = {1.0f, 1.0f, 1.5f};
+            static const Vec wolfOffset = {0.0f, 0.0f, -10.0f};
+            if (wolf) mDoMtx_multVec(mpBodyModel->getAnmMtx(2), &wolfOffset, &pos);
+            else mDoMtx_multVecZero(mpBodyModel->getAnmMtx(1), &pos);
+            auto& id = mFreezeEmitter[0];
+            id = dComIfGp_particle_set(id, dPa_RM(ID_ZI_S_LK_FREEZ_A), &pos, &tevStr, &shape_angle,
+                                       nullptr, 0xFF, nullptr, 0xFF, nullptr, nullptr, nullptr);
+            dComIfGp_particle_levelEmitterOnEventMove(id);
+            if (auto* emitter = dComIfGp_particle_getEmitter(id))
+                emitter->setLocalScale(wolf ? wolfScale : humanScale);
+        }
+        mFreezeShown = true;
+    } else if (mFreezeShown) {
+        mDoMtx_multVecZero(mpBodyModel->getAnmMtx(wolf ? 2 : 1), &pos);
+        for (u16 name : {u16(dPa_RM(ID_ZI_S_LK_FREEZEND_A)), u16(dPa_RM(ID_ZI_S_LK_FREEZEND_B))})
+            dComIfGp_particle_setColor(name, &pos, &tevStr, nullptr, nullptr, 0.0f, 0xFF);
+        stopEmitters(mFreezeEmitter);
+        mFreezeShown = false;
+    }
+}
+
 void daRemoteLink_c::updateActionEffects() {
+    updateFreezeEffect();
     if (mSpinEffect == SpinEffect::None) return;
     const bool mounted = mSpinEffect == SpinEffect::Horse;
     if (!mpBodyModel || mVisualState.form == FORM_WOLF ||
