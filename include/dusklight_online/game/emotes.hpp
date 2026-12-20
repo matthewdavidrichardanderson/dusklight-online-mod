@@ -8,7 +8,7 @@
 class fopAc_ac_c;
 class J3DModel;
 
-// Optional Fireball emote sync. Inert unless the Fireball mod is loaded.
+// Optional Emote Wheel sync. Inert unless the Emote Wheel mod is loaded.
 namespace dusklight_online::game::emotes {
 
 struct Listener {

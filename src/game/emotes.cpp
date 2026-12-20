@@ -7,7 +7,7 @@
 #include "m_Do/m_Do_mtx.h"
 #include "mods/svc/host.h"
 #include "mods/svc/interp.h"
-#include "fireball_service.h"
+#include "emote_wheel_service.h"
 
 #include <nlohmann/json.hpp>
 
@@ -21,7 +21,7 @@
 // Looked up at run time rather than imported, so Emote Wheel is not listed as a
 // dependency. The loader may therefore unload it while Online keeps running: call
 // refresh_service() before every use and never keep the pointer across frames.
-const FireballService* fireball_api = nullptr;
+const EmoteWheelService* emote_wheel_api = nullptr;
 
 namespace dusklight_online::game::emotes {
 namespace {
@@ -30,7 +30,7 @@ constexpr uint16_t kJoints = 35;
 constexpr double kStaleSeconds = 1.0;
 
 struct Remote {
-    int32_t id = FB_IDLE;
+    int32_t id = EW_IDLE;
     uint32_t generation = 0;
     double start = 0.0;
     double seen = 0.0;
@@ -38,7 +38,7 @@ struct Remote {
     uint32_t frameCount = 0;
     float walkBlend = 0.0f;
     bool loops = true;
-    FireballBody body{};
+    EmoteWheelBody body{};
 };
 
 std::map<std::string, Remote> sRemotes;
@@ -51,47 +51,47 @@ double now() {
 }
 
 void release(Remote& remote) {
-    if (remote.body.model != nullptr && fireball_api != nullptr) fireball_api->stop(&remote.body);
+    if (remote.body.model != nullptr && emote_wheel_api != nullptr) emote_wheel_api->stop(&remote.body);
     remote.body.model = nullptr;
 }
 
 void refresh_service() {
     const void* service = nullptr;
-    if (svc_host->get_service(mod_ctx, FIREBALL_SERVICE_ID, 1, 0, &service) != MOD_OK)
+    if (svc_host->get_service(mod_ctx, EMOTE_WHEEL_SERVICE_ID, 1, 0, &service) != MOD_OK)
         service = nullptr;
-    const auto* current = static_cast<const FireballService*>(service);
-    if (current == fireball_api) return;
+    const auto* current = static_cast<const EmoteWheelService*>(service);
+    if (current == emote_wheel_api) return;
     // The old instance is gone, so drop its state without calling into it. Dance IDs
     // belong to that instance too; the next pose from each peer resolves them again.
-    fireball_api = current;
+    emote_wheel_api = current;
     sRemotes.clear();
     audio_stop_all();
     sLocalDancing = false;
 }
 
 void go_idle(const std::string& peerId, Remote& remote) {
-    remote.id = FB_IDLE;
+    remote.id = EW_IDLE;
     release(remote);
     audio_stop(peerId);
 }
 
 bool audio_available() {
-    return fireball_api != nullptr && SERVICE_HAS(fireball_api, FireballService, audio) &&
-           fireball_api->audio != nullptr;
+    return emote_wheel_api != nullptr && SERVICE_HAS(emote_wheel_api, EmoteWheelService, audio) &&
+           emote_wheel_api->audio != nullptr;
 }
 
 // Emote Wheel 1.2 names dances by key, so peers with different dance sets still agree.
 // Older versions lack these calls and keep the numeric ID path.
 bool keys_available() {
-    return fireball_api != nullptr && SERVICE_HAS(fireball_api, FireballService, info) &&
-           fireball_api->key_of != nullptr && fireball_api->find != nullptr &&
-           fireball_api->info != nullptr;
+    return emote_wheel_api != nullptr && SERVICE_HAS(emote_wheel_api, EmoteWheelService, info) &&
+           emote_wheel_api->key_of != nullptr && emote_wheel_api->find != nullptr &&
+           emote_wheel_api->info != nullptr;
 }
 
 bool dance_loops(int32_t id) {
-    FireballInfo info{};
-    if (keys_available() && fireball_api->info(id, &info) == MOD_OK) return info.loops != 0;
-    return id != FB_SIX;
+    EmoteWheelInfo info{};
+    if (keys_available() && emote_wheel_api->info(id, &info) == MOD_OK) return info.loops != 0;
+    return id != EW_SIX;
 }
 
 // Frame interpolation captured the pre-emote matrices during calc().
@@ -117,14 +117,14 @@ void visit(J3DJoint* joint, int parent, std::array<int16_t, kJoints>& parents,
 
 void write_local(nlohmann::json& state) {
     refresh_service();
-    FireballState local{};
-    sLocalDancing = fireball_api != nullptr && fireball_api->local(&local) == MOD_OK &&
+    EmoteWheelState local{};
+    sLocalDancing = emote_wheel_api != nullptr && emote_wheel_api->local(&local) == MOD_OK &&
                     local.id >= 0 && local.fps > 0.0f && local.frameCount > 0;
     if (!sLocalDancing) return;
     state["emote"] = {local.id, local.generation, local.elapsedSeconds, local.frame,
                       local.frameCount, local.fps, local.walkBlend};
     char key[32] = {};
-    if (keys_available() && fireball_api->key_of(local.id, key, sizeof key) == MOD_OK && key[0])
+    if (keys_available() && emote_wheel_api->key_of(local.id, key, sizeof key) == MOD_OK && key[0])
         state["emote_key"] = key;
 }
 
@@ -137,7 +137,7 @@ void receive(const std::string& peerId, const nlohmann::json& state, double dela
             return value.is_number() && std::isfinite(value.get<double>());
         });
     if (!valid) {
-        if (found != sRemotes.end() && found->second.id != FB_IDLE) go_idle(peerId, found->second);
+        if (found != sRemotes.end() && found->second.id != EW_IDLE) go_idle(peerId, found->second);
         return;
     }
     const auto& e = *emote;
@@ -155,8 +155,8 @@ void receive(const std::string& peerId, const nlohmann::json& state, double dela
     const auto key = state.find("emote_key");
     if (key != state.end() && key->is_string() && key->get_ref<const std::string&>().size() < 32 &&
         keys_available() &&
-        fireball_api->find(key->get_ref<const std::string&>().c_str(), &localId) != MOD_OK) {
-        if (found != sRemotes.end() && found->second.id != FB_IDLE) go_idle(peerId, found->second);
+        emote_wheel_api->find(key->get_ref<const std::string&>().c_str(), &localId) != MOD_OK) {
+        if (found != sRemotes.end() && found->second.id != EW_IDLE) go_idle(peerId, found->second);
         return;
     }
     if (found == sRemotes.end()) found = sRemotes.emplace(peerId, Remote{}).first;
@@ -207,8 +207,8 @@ void update_audio(const std::function<Listener(const std::string&)>& listener) {
     const double t = now();
     const bool available = audio_available();
     for (auto& [peerId, remote] : sRemotes) {
-        if (remote.id != FB_IDLE && t - remote.seen > kStaleSeconds) go_idle(peerId, remote);
-        if (remote.id == FB_IDLE || !available || sLocalDancing) {
+        if (remote.id != EW_IDLE && t - remote.seen > kStaleSeconds) go_idle(peerId, remote);
+        if (remote.id == EW_IDLE || !available || sLocalDancing) {
             audio_stop(peerId);
             continue;
         }
@@ -216,7 +216,7 @@ void update_audio(const std::function<Listener(const std::string&)>& listener) {
         Clip clip;
         clip.loops = remote.loops;
         if (ear.gain <= 0.0f ||
-            fireball_api->audio(remote.id, &clip.samples, &clip.frames, &clip.rate,
+            emote_wheel_api->audio(remote.id, &clip.samples, &clip.frames, &clip.rate,
                                 &clip.channels) != MOD_OK) {
             audio_stop(peerId);
             continue;
@@ -237,9 +237,9 @@ void apply_body(fopAc_ac_c* actor, J3DModel* body) {
     Remote& remote = found->second;
     J3DModelData* data = body->getModelData();
     const double frame = std::max(0.0, (now() - remote.start) * remote.fps);
-    if (remote.id == FB_IDLE || fireball_api == nullptr || data == nullptr ||
+    if (remote.id == EW_IDLE || emote_wheel_api == nullptr || data == nullptr ||
         data->getJointNum() != kJoints ||
-        fireball_api->play(&remote.body, body, remote.id, frame, remote.walkBlend) != MOD_OK) {
+        emote_wheel_api->play(&remote.body, body, remote.id, frame, remote.walkBlend) != MOD_OK) {
         release(remote);
         return;
     }
