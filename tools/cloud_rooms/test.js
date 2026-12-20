@@ -677,4 +677,81 @@ async function recover(f, previous, overrides = {}) {
   await deliver(f.room, rejoin, JSON.stringify(hello(rejoin, "join")));
   assert.ok(rejoin.take("welcome"), "players can join the new lobby");
 }
+{
+  const withCheck = (socket, action, code) => {
+    const value = hello(socket, action, code);
+    value.capabilities.presence_check_v1 = true;
+    return value;
+  };
+  const fixture = async (capable = true) => {
+    const s = new State();
+    const r = new Room(s, {});
+    await r.ready;
+    const make = capable ? withCheck : hello;
+    const owner = await s.add();
+    await deliver(r, owner, JSON.stringify(make(owner, "create")));
+    const guest = await s.add();
+    await deliver(r, guest, JSON.stringify(make(guest, "join")));
+    return { s, r, owner, guest, ownerId: owner.take("welcome").client_id };
+  };
+  const expireCheck = async f => {
+    f.s.storage.values.get("room").presenceCheck.deadline = Date.now() - 1;
+    f.r.room.presenceCheck.deadline = Date.now() - 1;
+    await f.r.alarm();
+  };
+
+  const ghosts = await fixture();
+  const returning = await ghosts.s.add();
+  await deliver(ghosts.r, returning, JSON.stringify(withCheck(returning, "create")));
+  assert.ok(ghosts.owner.take("presence_check"));
+  assert.ok(ghosts.guest.take("presence_check"));
+  assert.equal(returning.take("welcome"), undefined);
+  assert.ok(ghosts.s.storage.alarm <= Date.now() + 5_000);
+  await expireCheck(ghosts);
+  assert.equal(ghosts.owner.closed, true);
+  assert.equal(ghosts.guest.closed, true);
+  const reclaimed = returning.take("welcome");
+  assert.ok(reclaimed);
+  assert.equal(reclaimed.owner_client_id, reclaimed.client_id);
+  assert.equal(reclaimed.peers.length, 0);
+
+  const live = await fixture();
+  const intruder = await live.s.add();
+  await deliver(live.r, intruder, JSON.stringify(withCheck(intruder, "create")));
+  await deliver(live.r, live.owner, JSON.stringify({ type: "presence_ack" }));
+  await deliver(live.r, live.guest, JSON.stringify({ type: "presence_ack" }));
+  assert.equal(intruder.take("error").error, "lobby_exists");
+  assert.equal(intruder.closed, true);
+  assert.equal(live.owner.closed, false);
+  assert.equal(live.r.room.presenceCheck, undefined);
+
+  const mixed = await fixture();
+  const second = await mixed.s.add();
+  await deliver(mixed.r, second, JSON.stringify(withCheck(second, "create")));
+  await deliver(mixed.r, mixed.owner, JSON.stringify({ type: "presence_ack" }));
+  await expireCheck(mixed);
+  assert.equal(second.take("error").error, "lobby_exists");
+  assert.equal(mixed.owner.closed, false);
+  assert.equal(mixed.guest.closed, true);
+  assert.ok(mixed.owner.take("peer_left"));
+
+  const old = await fixture(false);
+  const oldCreate = await old.s.add();
+  await deliver(old.r, oldCreate, JSON.stringify(withCheck(oldCreate, "create")));
+  assert.equal(old.owner.take("presence_check"), undefined);
+  assert.equal(oldCreate.take("error").error, "lobby_exists");
+
+  const wrongCode = await fixture();
+  const guesser = await wrongCode.s.add();
+  await deliver(wrongCode.r, guesser,
+    JSON.stringify(withCheck(guesser, "create", "not-the-password")));
+  assert.equal(wrongCode.owner.take("presence_check"), undefined);
+  assert.equal(guesser.take("error").error, "lobby_exists");
+
+  const stray = await fixture();
+  await deliver(stray.r, stray.owner, JSON.stringify({ type: "presence_ack" }));
+  assert.equal(stray.owner.closed, false);
+  assert.equal(stray.owner.take("error"), undefined);
+}
+
 console.log("Cloud room protocol, encryption, hibernation, rejection and recovery tests passed");

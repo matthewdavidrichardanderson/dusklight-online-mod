@@ -9,6 +9,7 @@ const HELLO_TIMEOUT_MS = 15_000;
 const SETTINGS_TIMEOUT_MS = 30_000;
 const RESUME_GRACE_MS = 12_000;
 const RELIST_GRACE_MS = 10 * 60_000;
+const PRESENCE_CHECK_MS = 5_000;
 const ROOM_NAME = /^[A-Za-z0-9 _-]{1,64}$/;
 const CLIENT_NAME = /^[^\x00-\x1f\x7f]{1,32}$/;
 const CLIENT_ID = /^client_[1-9][0-9]{0,19}$/;
@@ -101,6 +102,7 @@ function capabilities(message) {
     semantic_snapshot_delta_v1: value?.semantic_snapshot_delta_v1 === true,
     room_resume_v1: value?.room_resume_v1 === true,
     room_relist_v1: value?.room_resume_v1 === true && value?.room_relist_v1 === true,
+    presence_check_v1: value?.presence_check_v1 === true,
   };
 }
 
@@ -255,6 +257,7 @@ export class Room {
       .filter(item => !item.joined && Number.isFinite(item.deadline) && item.deadline > 0)
       .map(item => item.deadline);
     const deadline = Math.min(...pending, this.room?.pending?.deadline ?? Infinity,
+      this.room?.presenceCheck?.deadline ?? Infinity,
       ...Object.values(this.room?.suspended ?? {}).map(info => info.expires));
     if (Number.isFinite(deadline)) await this.state.storage.setAlarm(Math.max(Date.now() + 1, deadline));
     else await this.state.storage.deleteAlarm();
@@ -402,6 +405,9 @@ export class Room {
       if (target) send(target, signal);
       return;
     }
+    if (message.type === "presence_ack") {
+      await this.presenceAck(own.id); return;
+    }
     if (message.type === "room_settings") {
       await this.changeSettings(ws, message); return;
     }
@@ -468,7 +474,8 @@ export class Room {
         settings: configured, generation: 0, pending: null };
     } else {
       if (action === "create" && this.roster().some(info => info.id === this.room.owner)) {
-        error(ws, "lobby_exists", true); return;
+        if (!await this.startPresenceCheck(ws, message, proof)) error(ws, "lobby_exists", true);
+        return;
       }
       if (typeof this.room.salt !== "string" || !Array.isArray(this.room.proofKey) ||
           !hexBytes(this.room.meshKey, 32)) {
@@ -531,6 +538,58 @@ export class Room {
     broadcast(currentMembers, { type: "peer_joined", client_id: id, name,
       want_puppet: info.want_puppet, ...ready });
     await this.armAlarm();
+  }
+
+  async startPresenceCheck(ws, message, proof) {
+    const pending = attachment(ws);
+    const members = joined(this.state);
+    if (this.room.presenceCheck || !members.length ||
+        !members.every(item => attachment(item).capabilities?.presence_check_v1) ||
+        typeof this.room.salt !== "string" || !Array.isArray(this.room.proofKey) ||
+        pending.salt !== this.room.salt ||
+        !equalHash(Array.from(proof),
+          Array.from(await roomProof(Uint8Array.from(this.room.proofKey), pending.nonce))))
+      return false;
+    this.room.presenceCheck = { deadline: Date.now() + PRESENCE_CHECK_MS,
+      waiting: members.map(item => attachment(item).id), answered: false,
+      creator: pending.nonce, hello: message };
+    await this.state.storage.put("room", this.room);
+    broadcast(members, { type: "presence_check" });
+    lifecycle(ws, "room_presence_check_started", { member_count: members.length });
+    await this.armAlarm();
+    return true;
+  }
+
+  async presenceAck(id) {
+    const check = this.room?.presenceCheck;
+    if (!check || !check.waiting.includes(id)) return;
+    check.waiting = check.waiting.filter(item => item !== id);
+    check.answered = true;
+    if (check.waiting.length) { await this.state.storage.put("room", this.room); return; }
+    await this.finishPresenceCheck();
+  }
+
+  async finishPresenceCheck() {
+    const check = this.room?.presenceCheck;
+    if (!check) return;
+    delete this.room.presenceCheck;
+    await this.state.storage.put("room", this.room);
+    for (const id of check.waiting) {
+      const socket = member(this.state, id);
+      if (socket) {
+        lifecycle(socket, "room_member_silent");
+        socket.serializeAttachment({ ...attachment(socket), joined: false });
+        close(socket, 4004, "presence check timeout");
+      }
+      await this.removeMember(id);
+    }
+    const creator = this.state.getWebSockets().find(ws => {
+      const info = attachment(ws);
+      return !info.joined && !info.closing && info.nonce === check.creator;
+    });
+    if (!creator) { await this.armAlarm(); return; }
+    if (check.answered) { error(creator, "lobby_exists", true); await this.armAlarm(); return; }
+    await this.hello(creator, check.hello);
   }
 
   async changeSettings(ws, message) {
@@ -674,6 +733,7 @@ export class Room {
         close(ws, 4000, "hello timeout");
       }
     }
+    if (this.room?.presenceCheck?.deadline <= now) await this.finishPresenceCheck();
     if (this.room?.pending?.deadline <= now) {
       this.room.pending = null;
       await this.state.storage.put("room", this.room);

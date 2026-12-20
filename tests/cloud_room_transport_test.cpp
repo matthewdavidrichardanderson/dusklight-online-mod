@@ -40,6 +40,8 @@ struct Broker {
     std::map<std::string, json> suspended;
     json resumePatch = json::object();
     int kickRequests = 0;
+    int presenceAcks = 0;
+    bool presenceCapable = true;
     std::string dropJoinNotificationTo;
     RoomSettings roomSettings;
     std::string owner;
@@ -180,6 +182,8 @@ void Broker::accept(Channel& channel, const json& message) {
             channel.push(reply);
             return;
         }
+        presenceCapable = presenceCapable &&
+            message.value("capabilities", json::object()).value("presence_check_v1", false);
         channel.id = "client_" + std::to_string(nextId++);
         channel.name = message.value("name", "Player");
         if (owner.empty()) owner = channel.id;
@@ -208,6 +212,8 @@ void Broker::accept(Channel& channel, const json& message) {
         if (it != members.end()) it->second->push({{"type", "ice_signal"},
             {"client_id", channel.id}, {"kind", message.at("kind")},
             {"data", message.at("data")}, {"generation", message.at("generation")}});
+    } else if (type == "presence_ack") {
+        ++presenceAcks;
     } else if (type == "kick") {
         ++kickRequests;
         auto it = members.find(message.value("target_client_id", ""));
@@ -750,6 +756,15 @@ int main() {
         broker.voiceSettingsOnRoomChannel || broker.roomSettingsMessages != 0)
         fail("late joiner did not receive host peer settings");
     const std::string lateId = late.status().clientId;
+    broker.members.at(hostId)->push({{"type", "presence_check"}});
+    const auto presenceDeadline = std::chrono::steady_clock::now() + std::chrono::seconds(3);
+    while (std::chrono::steady_clock::now() < presenceDeadline && broker.presenceAcks == 0) {
+        host.tick(); guest.tick(); late.tick();
+        std::this_thread::sleep_for(std::chrono::milliseconds(2));
+    }
+    if (!broker.presenceCapable || broker.presenceAcks != 1 ||
+        !host.status().error.empty() || broker.gameplayForwardingAttempt)
+        fail("joined member did not answer the room presence check");
     if (!guest.send_test_peer_message(hostId,
             {{"type", "cloud_join_failure"}, {"unreachable_client_id", lateId}}))
         fail("could not simulate a forged newcomer failure report");

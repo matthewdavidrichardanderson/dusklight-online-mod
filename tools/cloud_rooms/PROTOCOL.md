@@ -104,6 +104,19 @@ that action. Routine recovery produces no gameplay disconnect or reconnect
 events. The change is opt-in and older clients and Workers retain their existing
 recovery behavior.
 
+## Stale member check
+
+Clients that advertise `capabilities.presence_check_v1` can answer a presence
+check. It runs only when a `create` hello with a valid lobby-code proof finds the
+lobby still owned by attached members, which happens when their close never
+reached the Worker. If every attached member advertised the capability, the
+Worker sends each one `presence_check` and holds the creator's hello for 5
+seconds. Members reply `presence_ack`. Members that stay silent are closed and
+removed. If nobody answered, the hello then proceeds and the creator takes over
+the lobby; otherwise it gets `lobby_exists`. Rooms with any member lacking the
+capability, a wrong code, or a check already running return `lobby_exists`
+immediately, as before. Nothing runs on a timer outside such a clash.
+
 ## Tests
 
 Build Online with `DUSKLIGHT_ONLINE_BUILD_TESTS=ON`. The CTest suites

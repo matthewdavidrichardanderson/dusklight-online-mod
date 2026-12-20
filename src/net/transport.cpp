@@ -172,7 +172,7 @@ bool should_forward_direct(const std::string& type) {
 
 bool cloud_control_type(std::string_view type) {
     return type == "hello" || type == "ice_signal" || type == "room_settings" ||
-           type == "settings_ready" || type == "kick";
+           type == "settings_ready" || type == "kick" || type == "presence_ack";
 }
 
 bool valid_room_name(std::string_view name) {
@@ -968,6 +968,7 @@ struct Transport::Impl {
             if (status.mode == Mode::CloudRoom) {
                 hello["capabilities"]["room_resume_v1"] = true;
                 hello["capabilities"]["room_relist_v1"] = true;
+                hello["capabilities"]["presence_check_v1"] = true;
                 if (cloudRecovering) {
                     hello["action"] = "join";
                     hello["resume_token"] = cloudResumeToken;
@@ -1997,6 +1998,10 @@ struct Transport::Impl {
             if (type == "error" && message.value("error", "") == "resume_rejected" &&
                 keep_gameplay_without_cloud_room("resume_rejected")) return;
             fail("Room recovery was rejected; reconnecting the session"); return;
+        }
+        if (status.mode == Mode::CloudRoom && type == "presence_check") {
+            if (status.welcomed && !queue_primary({{"type", "presence_ack"}})) deliveryFailure = true;
+            return;
         }
         if (status.mode == Mode::CloudRoom && type != "auth_challenge" && type != "welcome" &&
             type != "peer_joined" && type != "peer_left" &&
