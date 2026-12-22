@@ -48,8 +48,10 @@ struct EmoteLoaderService {
  ModResult (*key_of)(int32_t id,char* key,uint32_t size);
  ModResult (*find)(const char* key,int32_t* id);
  ModResult (*info)(int32_t id,EmoteLoaderInfo* out);
+ // 1.3, game thread only. Call every tick; MOD_OK means Link can join.
+ ModResult (*offer_join)(int32_t id,double elapsedSeconds);
 };
-MOD_DECLARE_SERVICE(EmoteLoaderService, emoteloader_api, EMOTELOADER_SERVICE_ID, 1, 2);
+MOD_DECLARE_SERVICE(EmoteLoaderService, emoteloader_api, EMOTELOADER_SERVICE_ID, 1, 3);
 // Consumer, in exactly one .cpp: IMPORT_OPTIONAL_SERVICE_VERSION(EmoteLoaderService, emoteloader_api, 0);
 // If absent, skip the override. Call play each render using elapsed * fps.
 // Stop on idle, disconnect, body replacement or missing service (clear the slot).

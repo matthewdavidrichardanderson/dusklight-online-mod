@@ -3,6 +3,7 @@
 #include "dusklight_online/game/chat_emoji.hpp"
 #include "dusklight_online/game/chat_emoji_atlas.hpp"
 #include "dusklight_online/game/visual_bridge.hpp"
+#include "game/dance_prompt.hpp"
 #include "dusklight_online/logging.hpp"
 
 #include <algorithm>
@@ -34,6 +35,7 @@
 #include "d/d_menu_dmap_map.h"
 #include "d/d_menu_fmap.h"
 #include "d/d_menu_fmap2D.h"
+#include "JSystem/J2DGraph/J2DOrthoGraph.h"
 #include "JSystem/J2DGraph/J2DPicture.h"
 
 #include "JSystem/J3DGraphBase/J3DShape.h"
@@ -177,6 +179,24 @@ std::map<std::string, uint32_t> sLatencies;
 std::unique_ptr<NameLabelFontAtlas> sFontAtlas;
 ProgressionPromptView sProgressionPrompt;
 SpeedrunPromptView sSpeedrunPrompt;
+struct DancePrompt {
+    std::optional<std::array<float, 3>> target;
+    cXyz position{0.0f, 0.0f, 0.0f};
+    ImVec2 screen{0.5f, 0.5f};  // share of the game picture
+    float alpha = 0.0f;
+    bool ready = false;
+    std::chrono::steady_clock::time_point tick{};
+};
+DancePrompt sDancePrompt;
+
+struct DancePromptArt {
+    DancePromptShapes shapes;
+    ResourceBuffer font = RESOURCE_BUFFER_INIT;
+    TGXTexObj texture{};
+    bool attempted = false;
+    bool valid = false;
+};
+std::unique_ptr<DancePromptArt> sDancePromptArt;
 std::vector<Notification> sNotifications;
 std::deque<ChatLine> sChatLines;
 std::optional<std::string> sPendingChatSubmission;
@@ -1135,6 +1155,116 @@ void draw_imgui_progression_prompt() {
     ImGui::End();
     ImGui::PopStyleColor();
     ImGui::PopStyleVar(2);
+}
+
+void update_dance_prompt() {
+    DancePrompt& prompt = sDancePrompt;
+    const auto now = std::chrono::steady_clock::now();
+    const float dt = std::clamp(std::chrono::duration<float>(now - prompt.tick).count(), 0.0f, 0.1f);
+    prompt.tick = now;
+    const bool visible = prompt.target && sConnected && !sProgressionPrompt.active &&
+                         !sSpeedrunPrompt.active;
+    const bool appearing = prompt.alpha <= 0.0f;
+    prompt.alpha = std::clamp(prompt.alpha + (visible ? dt : -dt) / 0.15f, 0.0f, 1.0f);
+    if (prompt.alpha <= 0.0f || dComIfGd_getView() == nullptr) return;
+    if (prompt.target) {
+        const cXyz target((*prompt.target)[0], (*prompt.target)[1] + 65.0f, (*prompt.target)[2]);
+        prompt.position += (target - prompt.position) *
+                           (appearing ? 1.0f : 1.0f - std::exp(-dt / 0.12f));
+    }
+    const auto& m = *dComIfGd_getProjViewMtx();
+    const cXyz& p = prompt.position;
+    const auto row = [&](int i) { return m[i][0] * p.x + m[i][1] * p.y + m[i][2] * p.z + m[i][3]; };
+    const float depth = row(3);
+    ImVec2 screen(0.445f, 0.86f);
+    if (depth > 1.0f) {
+        const float x = row(0) / depth * (sHostMirrorMode ? -0.5f : 0.5f);
+        const float beside = 22.0f * 0.5f / depth *
+            std::sqrt(m[0][0] * m[0][0] + m[0][1] * m[0][1] + m[0][2] * m[0][2]);
+        screen = ImVec2(std::clamp(0.5f + x + beside, 0.05f, 0.85f),
+                        std::clamp(0.5f - 0.5f * row(1) / depth, 0.12f, 0.86f));
+    }
+    const float follow = appearing ? 1.0f : 1.0f - std::exp(-dt / 0.05f);
+    prompt.screen.x += (screen.x - prompt.screen.x) * follow;
+    prompt.screen.y += (screen.y - prompt.screen.y) * follow;
+    prompt.ready = true;
+}
+
+bool load_dance_prompt(DancePromptArt& art) {
+    if (art.attempted) return art.valid;
+    art.attempted = true;
+    if (svc_resource->load(mod_ctx, "Inter-Bold.ttf", &art.font) != MOD_OK ||
+        art.font.data == nullptr ||
+        !art.shapes.load(art.font.data, static_cast<int>(art.font.size))) return false;
+    unsigned char* pixels = nullptr;
+    int width = 0;
+    int height = 0;
+    art.shapes.atlas.GetTexDataAsRGBA32(&pixels, &width, &height);
+    if (pixels == nullptr) return false;
+    GXInitTexObj(&art.texture, pixels, static_cast<u16>(width), static_cast<u16>(height),
+                 GX_TF_RGBA8_PC, GX_CLAMP, GX_CLAMP, GX_FALSE);
+    GXInitTexObjLOD(&art.texture, GX_LINEAR, GX_LINEAR, 0.0f, 0.0f, 0.0f, GX_FALSE, GX_FALSE,
+                    GX_ANISO_1);
+    return art.valid = true;
+}
+
+void draw_dance_prompt_hud() {
+    if (!std::exchange(sDancePrompt.ready, false)) return;
+    if (sDancePromptArt == nullptr) sDancePromptArt = std::make_unique<DancePromptArt>();
+    u32 width = 0;
+    u32 height = 0;
+    AuroraGetRenderSize(&width, &height);
+    if (width == 0 || height == 0 || !load_dance_prompt(*sDancePromptArt)) return;
+    const ImDrawList& shapes = sDancePromptArt->shapes.build(
+        ImVec2(static_cast<float>(width), static_cast<float>(height)), sDancePrompt.screen,
+        sDancePrompt.alpha);
+
+    J2DOrthoGraph ortho(0.0f, 0.0f, static_cast<f32>(FB_WIDTH), static_cast<f32>(FB_HEIGHT),
+                        -1.0f, 1.0f);
+    ortho.setOrtho(0.0f, 0.0f, static_cast<f32>(width), static_cast<f32>(height), -1.0f, 1.0f);
+    ortho.setPort();
+    Mtx identity;
+    MTXIdentity(identity);
+    GXLoadPosMtxImm(identity, GX_PNMTX0);
+    GXSetCurrentMtx(GX_PNMTX0);
+    GXLoadTexObj(&sDancePromptArt->texture, GX_TEXMAP0);
+    GXSetNumChans(1);
+    GXSetChanCtrl(GX_COLOR0A0, GX_FALSE, GX_SRC_REG, GX_SRC_VTX, GX_LIGHT_NULL, GX_DF_NONE,
+                  GX_AF_NONE);
+    GXSetNumTexGens(1);
+    GXSetTexCoordGen(GX_TEXCOORD0, GX_TG_MTX2x4, GX_TG_TEX0, GX_IDENTITY);
+    GXSetNumIndStages(0);
+    GXSetNumTevStages(1);
+    GXSetTevDirect(GX_TEVSTAGE0);
+    GXSetTevOrder(GX_TEVSTAGE0, GX_TEXCOORD0, GX_TEXMAP0, GX_COLOR0A0);
+    GXSetTevOp(GX_TEVSTAGE0, GX_MODULATE);
+    GXSetBlendMode(GX_BM_BLEND, GX_BL_SRCALPHA, GX_BL_INVSRCALPHA, GX_LO_SET);
+    GXSetZMode(GX_DISABLE, GX_ALWAYS, GX_DISABLE);
+    GXSetAlphaCompare(GX_ALWAYS, 0, GX_AOP_OR, GX_ALWAYS, 0);
+    GXSetCullMode(GX_CULL_NONE);
+    GXClearVtxDesc();
+    GXSetVtxDesc(GX_VA_POS, GX_DIRECT);
+    GXSetVtxDesc(GX_VA_CLR0, GX_DIRECT);
+    GXSetVtxDesc(GX_VA_TEX0, GX_DIRECT);
+    GXSetVtxAttrFmt(GX_VTXFMT0, GX_VA_POS, GX_POS_XYZ, GX_F32, 0);
+    GXSetVtxAttrFmt(GX_VTXFMT0, GX_VA_CLR0, GX_CLR_RGBA, GX_RGBA8, 0);
+    GXSetVtxAttrFmt(GX_VTXFMT0, GX_VA_TEX0, GX_TEX_ST, GX_F32, 0);
+    GXBegin(GX_TRIANGLES, GX_VTXFMT0, static_cast<u16>(shapes.IdxBuffer.Size));
+    for (const ImDrawIdx index : shapes.IdxBuffer) {
+        const ImDrawVert& vertex = shapes.VtxBuffer[index];
+        GXPosition3f32(vertex.pos.x, vertex.pos.y, 0.0f);
+        GXColor4u8(static_cast<u8>(vertex.col >> IM_COL32_R_SHIFT),
+                   static_cast<u8>(vertex.col >> IM_COL32_G_SHIFT),
+                   static_cast<u8>(vertex.col >> IM_COL32_B_SHIFT),
+                   static_cast<u8>(vertex.col >> IM_COL32_A_SHIFT));
+        GXTexCoord2f32(vertex.uv.x, vertex.uv.y);
+    }
+    GXEnd();
+    J3DShape::resetVcdVatCache();
+    if (J2DGrafContext* port = dComIfGp_getCurrentGrafPort()) {
+        port->setPort();
+        port->setup2D();
+    }
 }
 
 void draw_imgui_speedrun_prompt() {
@@ -2217,6 +2347,7 @@ void opaque_draw_list_post(ModContext*, void* args, void*, void*) {
     auto* list = mods::arg<dDlst_list_c*>(args, 0);
     auto* buffer = mods::arg<J3DDrawBuffer*>(args, 1);
     if (list == nullptr || buffer != list->mDrawBuffers[dDlst_list_c::DB_LIST_3D_LAST]) return;
+    update_dance_prompt();
     draw_name_labels();
     j3dSys.reinitGX();
     GXSetClipMode(GX_CLIP_ENABLE);
@@ -2235,6 +2366,8 @@ HookAction menu_map_icons_draw_pre(ModContext*, void* args, void*, void*) {
 }
 
 void host_imgui_post_draw_post(ModContext*, void*, void*, void*) {
+    // Goes under Dusk's menus. Everything drawn with ImGui below goes over them.
+    draw_dance_prompt_hud();
     const auto getHostContext = sGetHostContext;
     if (getHostContext == nullptr) return;
     ImGuiContext* const hostContext = getHostContext();
@@ -2287,6 +2420,10 @@ void uninstall_visual_hooks() {
         svc_resource->free(mod_ctx, &sFontAtlas->uiFontBuffer);
         sFontAtlas.reset();
     }
+    if (sDancePromptArt != nullptr) {
+        svc_resource->free(mod_ctx, &sDancePromptArt->font);
+        sDancePromptArt.reset();
+    }
 }
 
 void set_host_mirror_mode(bool mirrored) {
@@ -2331,6 +2468,10 @@ void push_online_notification(std::string text, float durationSeconds, bool warn
     toast.duration_ms = static_cast<uint32_t>(
         std::clamp(durationSeconds * 1000.0f, 1.0f, 3600000.0f));
     svc_ui->push_toast(mod_ctx, &toast);
+}
+
+void set_dance_prompt(std::optional<std::array<float, 3>> position) {
+    sDancePrompt.target = position;
 }
 
 void set_speedrun_prompt(const SpeedrunPromptView& prompt) {
@@ -2467,6 +2608,7 @@ void reset_visual_overlays() {
     sLocalName.clear();
     sProgressionPrompt = {};
     sSpeedrunPrompt = {};
+    sDancePrompt = {};
     sNotifications.clear();
     sChatLines.clear();
     sPendingChatSubmission.reset();

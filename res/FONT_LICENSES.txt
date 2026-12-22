@@ -9,7 +9,7 @@ Inter
 Copyright 2016 The Inter Project Authors
 (https://github.com/rsms/inter)
 
-Both font files are distributed under the following license:
+These fonts are distributed under the following license:
 
 -----------------------------------------------------------
 SIL OPEN FONT LICENSE Version 1.1 - 26 February 2007

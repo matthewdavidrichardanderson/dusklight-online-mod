@@ -22,6 +22,8 @@ namespace {
 
 constexpr double kLeadSeconds = 0.25;
 constexpr double kMaxDriftSeconds = 0.12;
+constexpr double kMinDriftSeconds = 0.015;
+constexpr double kMaxCatchUp = 0.02;
 
 struct Sdl {
     decltype(&SDL_OpenAudioDeviceStream) open = nullptr;
@@ -31,6 +33,7 @@ struct Sdl {
     decltype(&SDL_ClearAudioStream) clear = nullptr;
     decltype(&SDL_PutAudioStreamData) put = nullptr;
     decltype(&SDL_SetAudioStreamGain) gain = nullptr;
+    decltype(&SDL_SetAudioStreamFrequencyRatio) speed = nullptr;
     bool ready = false;
 };
 
@@ -55,8 +58,10 @@ Sdl& sdl() {
     api.clear = reinterpret_cast<decltype(api.clear)>(resolve("SDL_ClearAudioStream"));
     api.put = reinterpret_cast<decltype(api.put)>(resolve("SDL_PutAudioStreamData"));
     api.gain = reinterpret_cast<decltype(api.gain)>(resolve("SDL_SetAudioStreamGain"));
+    api.speed =
+        reinterpret_cast<decltype(api.speed)>(resolve("SDL_SetAudioStreamFrequencyRatio"));
     api.ready = api.open && api.destroy && api.resume && api.queued && api.clear && api.put &&
-                api.gain;
+                api.gain && api.speed;
     return api;
 }
 
@@ -66,6 +71,7 @@ struct Player {
     uint32_t rate = 0;
     uint32_t channels = 0;
     double cursor = 0.0;
+    double drift = 0.0;  // positive when the song is ahead
     std::vector<int16_t> buffer;
 };
 
@@ -104,13 +110,21 @@ void audio_play(const std::string& peerId, const Clip& clip, double position, fl
         player.rate = clip.rate;
         player.channels = clip.channels;
         player.cursor = position;
+        player.drift = 0.0;
     }
     const int queuedBytes = std::max(api.queued(player.stream), 0);
     const double queued = queuedBytes / (2.0 * sizeof(int16_t) * clip.rate);
-    if (std::abs(player.cursor - queued - position) > kMaxDriftSeconds) {
+    const double drift = player.cursor - queued - position;
+    if (std::abs(drift) > kMaxDriftSeconds) {
         api.clear(player.stream);
         player.cursor = position;
+        player.drift = 0.0;
+    } else {
+        player.drift += (drift - player.drift) * 0.1;
     }
+    const double catchUp = std::abs(player.drift) < kMinDriftSeconds ?
+        0.0 : std::clamp(player.drift * 0.5, -kMaxCatchUp, kMaxCatchUp);
+    api.speed(player.stream, float(1.0 - catchUp));
     api.gain(player.stream, std::isfinite(gain) ? std::clamp(gain, 0.0f, 1.0f) : 0.0f);
 
     double end = position + kLeadSeconds;
