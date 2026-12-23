@@ -4,6 +4,7 @@
 
 #include "dusk/multiplayer/invite_code.hpp"
 #include "dusklight_online/game/emotes.hpp"
+#include "dusklight_online/game/skins.hpp"
 #include "dusklight_online/game/game_adapter.hpp"
 #include "dusklight_online/game/local_pose.hpp"
 #include "dusklight_online/game/protocol_router.hpp"
@@ -1114,6 +1115,7 @@ void OnlineApp::shutdown() {
     game_.reset();
     voice_.reset();
     game::emotes::reset();
+    game::skins::reset();
     livePublishInitialized_ = false;
     manualSyncWasWaiting_ = false;
     manualSyncCooldownTicks_ = 0;

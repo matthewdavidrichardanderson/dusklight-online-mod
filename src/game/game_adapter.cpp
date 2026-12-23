@@ -1,5 +1,6 @@
 #include "dusklight_online/game/appearance.hpp"
 #include "dusklight_online/game/emotes.hpp"
+#include "dusklight_online/game/skins.hpp"
 #include "dusklight_online/game/game_adapter.hpp"
 #include "dusklight_online/game/pickup_sync.hpp"
 #include "dusklight_online/game/randomizer_check_names.hpp"
@@ -4035,6 +4036,7 @@ void GameAdapter::update(bool syncFlagsEnabled, bool syncWorldEnabled, bool remo
                              &poseDiagnostics)) {
                 auto& state = poseMessage.at("state");
                 emotes::write_local(state);
+                skins::write_local(state);
                 nlohmann::json midnaMessage;
                 if (const auto midna = state.find("midna_visual_v2"); midna != state.end()) {
                     if (captureMidna) {
@@ -4753,6 +4755,7 @@ ApplyResult GameAdapter::consume_udp(const net::Event& event) {
         auto& playback = posePlayback_[event.peerId];
         playback.push(pose.sequence, pose);
         const auto latency = current_peer_latency_ms(event.peerId, std::chrono::steady_clock::now());
+        skins::receive(event.peerId, expandedMessage.at("state"));
         emotes::receive(event.peerId, expandedMessage.at("state"),
                         latency ? std::optional(*latency / 2000.0) : std::nullopt,
                         playback.delay_ticks() / 30.0,
@@ -5070,6 +5073,7 @@ void GameAdapter::peer_left(std::string_view peerId) {
     dusk::multiplayer::destroy_remote_link_dummy(key);
     dusk::multiplayer::erase_remote_actor_peer(key);
     emotes::forget(key);
+    skins::forget(key);
     clear_remote_pose_history(key);
     pendingProgressionCues_.erase(
         std::remove_if(pendingProgressionCues_.begin(), pendingProgressionCues_.end(),
@@ -5142,6 +5146,7 @@ void GameAdapter::reset_session() {
     dusk::multiplayer::destroy_all_remote_link_dummies();
     dusk::multiplayer::reset_remote_actor_bridge();
     emotes::reset();
+    skins::reset();
     reset_bomb_sync_state();
     peerNames_.clear();
     appearance::reset_peers();

@@ -179,6 +179,15 @@ dusklight_remote_link_require_sha256(
     "res/Inter-Regular.ttf"
     "712FB3AE7568CC3812776EDA49922FF8BCA5521CB02C006DEC80040E9260C262")
 
+function(dusklight_online_adapt_remote_link variable original replacement)
+    string(FIND "${${variable}}" "${original}" offset)
+    if (offset EQUAL -1)
+        message(FATAL_ERROR "Pinned Remote Link skin site changed; refusing a stale adaptation")
+    endif ()
+    string(REPLACE "${original}" "${replacement}" adapted "${${variable}}")
+    set(${variable} "${adapted}" PARENT_SCOPE)
+endfunction()
+
 set(DUSKLIGHT_ONLINE_GENERATED_INCLUDE_DIR "${CMAKE_CURRENT_BINARY_DIR}/generated/include")
 set(DUSKLIGHT_ONLINE_GENERATED_SOURCE_DIR "${CMAKE_CURRENT_BINARY_DIR}/generated/src")
 file(MAKE_DIRECTORY "${DUSKLIGHT_ONLINE_GENERATED_INCLUDE_DIR}/d/actor")
@@ -202,6 +211,12 @@ string(REPLACE
     DUSKLIGHT_ONLINE_REMOTE_LINK_HEADER
     "${DUSKLIGHT_ONLINE_REMOTE_LINK_HEADER}"
 )
+dusklight_online_adapt_remote_link(DUSKLIGHT_ONLINE_REMOTE_LINK_HEADER
+    "#include \"dusklight_online/game/wet_state.hpp\""
+    "#include \"dusklight_online/game/skins.hpp\"\n#include \"dusklight_online/game/wet_state.hpp\"")
+dusklight_online_adapt_remote_link(DUSKLIGHT_ONLINE_REMOTE_LINK_HEADER
+    "    /* 0x574 */ JKRMemArchive* mpOwnedArchive;"
+    "    /* 0x574 */ JKRMemArchive* mpOwnedArchive;\n    dusklight_online::game::skins::Dress mSkin;")
 file(CONFIGURE
     OUTPUT "${DUSKLIGHT_ONLINE_GENERATED_INCLUDE_DIR}/d/actor/d_a_remote_link.h"
     CONTENT "${DUSKLIGHT_ONLINE_REMOTE_LINK_HEADER}"
@@ -339,6 +354,16 @@ string(REPLACE
     DUSKLIGHT_ONLINE_REMOTE_LINK_SOURCE
     "${DUSKLIGHT_ONLINE_REMOTE_LINK_SOURCE}"
 )
+dusklight_online_adapt_remote_link(DUSKLIGHT_ONLINE_REMOTE_LINK_SOURCE
+    "void* raw = mpOwnedArchive->getIdxResource(i_index);"
+    "void* raw = dusklight_online::game::skins::model(this, mSkin, mClothesVariant,
+                                                     mpOwnedArchive, i_index, mpArcHeap);")
+dusklight_online_adapt_remote_link(DUSKLIGHT_ONLINE_REMOTE_LINK_SOURCE
+    "JKRReadIdxResource(bckBuffer, "
+    "dusklight_online::game::skins::motion(mSkin, bckBuffer, ")
+dusklight_online_adapt_remote_link(DUSKLIGHT_ONLINE_REMOTE_LINK_SOURCE
+    "JKRReadIdxResource(buffer, l_remoteLinkAnimBufferSize, i_resId, anmArchive)"
+    "dusklight_online::game::skins::motion(mSkin, buffer, l_remoteLinkAnimBufferSize, i_resId, anmArchive)")
 # Use the same torso anchor for local charges and synchronized charges.
 set(DUSKLIGHT_ONLINE_REMOTE_BIND_CALL "cXyz effectPos = eyePos;
     cXyz effectScale(1.0f, 1.0f, 1.0f);")
@@ -408,6 +433,7 @@ set(ONLINE_GAME_SOURCES
     src/game/chat_emoji_atlas.cpp
     src/game/voice_chat.cpp
     src/game/emotes.cpp
+    src/game/skins.cpp
     src/game/emote_audio.cpp
     src/game/player_color.cpp
     src/game/appearance.cpp
@@ -448,6 +474,7 @@ target_include_directories(dusklight_online PRIVATE
     src
     vendor/stb
     vendor/emoteloader
+    vendor/skinloader
     "${DUSKLIGHT_ONLINE_SDL3_INCLUDE_DIR}"
     "${DUSKLIGHT_ONLINE_GENERATED_INCLUDE_DIR}"
     "${DUSKLIGHT_ONLINE_GENERATED_SOURCE_DIR}"
