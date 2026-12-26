@@ -364,6 +364,17 @@ dusklight_online_adapt_remote_link(DUSKLIGHT_ONLINE_REMOTE_LINK_SOURCE
 dusklight_online_adapt_remote_link(DUSKLIGHT_ONLINE_REMOTE_LINK_SOURCE
     "JKRReadIdxResource(buffer, l_remoteLinkAnimBufferSize, i_resId, anmArchive)"
     "dusklight_online::game::skins::motion(mSkin, buffer, l_remoteLinkAnimBufferSize, i_resId, anmArchive)")
+dusklight_online_adapt_remote_link(DUSKLIGHT_ONLINE_REMOTE_LINK_SOURCE
+    "            event.mapInfo, float(reverb) / 127.0f, 1.0f, volume, pan, dolby, 0);"
+    "            event.mapInfo, float(reverb) / 127.0f, 1.0f, volume, pan, dolby, 0);
+        dusklight_online::game::skins::use_voice(this, event, handle);")
+dusklight_online_adapt_remote_link(DUSKLIGHT_ONLINE_REMOTE_LINK_SOURCE
+    "        mActiveSoundObj.startLevelSound(event.soundId, event.mapInfo, reverb);"
+    "        if (auto* level = mActiveSoundObj.startLevelSound(event.soundId, event.mapInfo, reverb))
+            dusklight_online::game::skins::use_voice(this, event, *level);")
+dusklight_online_adapt_remote_link(DUSKLIGHT_ONLINE_REMOTE_LINK_SOURCE
+    "if (changes.stop[slot] && handle) {"
+    "if (changes.stop[slot] && handle && !dusklight_online::game::skins::finish_voice(handle)) {")
 # Use the same torso anchor for local charges and synchronized charges.
 set(DUSKLIGHT_ONLINE_REMOTE_BIND_CALL "cXyz effectPos = eyePos;
     cXyz effectScale(1.0f, 1.0f, 1.0f);")

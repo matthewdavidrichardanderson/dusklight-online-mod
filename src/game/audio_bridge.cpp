@@ -1,4 +1,5 @@
 #include "dusklight_online/game/audio_bridge.hpp"
+#include "dusklight_online/game/skins.hpp"
 
 #include "Z2AudioLib/Z2LinkMgr.h"
 #include "Z2AudioLib/Z2AudioMgr.h"
@@ -192,10 +193,12 @@ ModResult install_audio_hooks(ModError* error) {
         uninstall_audio_hooks();
         return mods::set_error(error, MOD_UNAVAILABLE, "Link audio hooks are unavailable");
     }
+    skins::install_voice_hooks();
     return MOD_OK;
 }
 
 void uninstall_audio_hooks() {
+    skins::uninstall_voice_hooks();
     mods::hook::uninstall<LinkVoiceLevelHook>();
     mods::hook::uninstall<LinkSoundLevelHook>();
     mods::hook::uninstall<BaseStarterSoundHook>();
