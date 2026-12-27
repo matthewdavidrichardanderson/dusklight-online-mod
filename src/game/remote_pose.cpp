@@ -1030,6 +1030,9 @@ bool decode_peer_pose(const json& message, const std::string& peerId,
         }
         pose.swing = std::clamp(state.value("swing", 0), 0, 255);
         pose.hurt = std::clamp(state.value("hurt", 0), 0, 255);
+        pose.step = state.value("step", 0) & 0x7F;
+        if ((pose.step >> 4 & 3) == 3) pose.step = 0;
+        pose.magnetBoots = state.value("magnet", false);
         pose.freeze.reset();
         if (state.contains("freeze_fx")) {
             const auto& fx = state.at("freeze_fx");

@@ -1453,6 +1453,7 @@ void sync_remote_link_actor_dummies(const std::map<std::string, PeerPoseSnapshot
             pose.freeze : std::nullopt);
         actor->setRemoteStrike(pose.swing, pose.cutType == daPy_py_c::CUT_TYPE_TWIRL ||
             pose.cutType == daPy_py_c::CUT_TYPE_FINISH_RIGHT, pose.hurt);
+        actor->setRemoteSteps(pose.step, pose.magnetBoots);
         actor->setSemanticMidna(
             presentationMode == ReceiverPresentationMode::SemanticGameplay &&
                     display_remote_midna_enabled() ?

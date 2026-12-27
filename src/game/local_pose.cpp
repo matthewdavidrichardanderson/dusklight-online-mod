@@ -1044,6 +1044,20 @@ bool build_local_pose(uint32_t sequence, bool manualSyncReady,
                              std::fabs(cM_ssin(timer * 0x800));
             if (hurt != 0) state["hurt"] = hurt;
         }
+        // Feet that landed, then the kind of print, then a bit that flips with every step.
+        static int step = 0;
+        const int feet = link->mResetFlg1 >> 2 & 0xF;
+        const bool sinking = link->mSinkShapeOffset < 0.0f && link->mSinkShapeOffset >= -15.0f;
+        if (feet != 0 && link->current.pos.y > link->mWaterY && (sinking || link->field_0x2fc4 != 0)) {
+            const int kind = !sinking ? 0 : link->mGndPolyAtt0 == 3 ? 1 : 2;
+            step = (~step & 0x40) | kind << 4 | feet;
+        }
+        if (step != 0) state["step"] = step;
+        if (!wolf && link->checkEquipHeavyBoots() &&
+            (dComIfGp_particle_getEmitter(link->field_0x3228[0][0]) != nullptr ||
+             dComIfGp_particle_getEmitter(link->field_0x3228[1][0]) != nullptr)) {
+            state["magnet"] = true;
+        }
     }
     if (semanticGameplay && boomerangVisualValid) {
         json boomerang = {{"link_anchored", boomerangLinkAnchored}};

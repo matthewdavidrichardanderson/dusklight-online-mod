@@ -91,6 +91,7 @@ public:
                                       f32 i_tipFrame, f32 i_subTipFrame);
     void setRemoteSpinEffect(dusk::multiplayer::SpinEffect effect, bool left);
     void setRemoteStrike(int swing, bool reversed, int hurt);
+    void setRemoteSteps(int step, bool magnet);
     void setRemoteFreeze(const std::optional<dusk::multiplayer::FreezeVisual>& freeze);
     void setRemoteBoomerangVisualState(bool i_valid, bool i_linkAnchored,
                                        const std::optional<dusk::multiplayer::BoomerangWind>& wind,
@@ -315,6 +316,8 @@ private:
     void updateActionEffects();
     void updateFreezeEffect();
     void updateSwordTrail();
+    void updateFootprints();
+    void updateMagnetBoots();
     void stopActionEffects();
     void updateRemoteBoomerangVisual(bool i_presentation);
     void updateRemoteCopyRodVisual(bool i_presentation);
@@ -730,6 +733,10 @@ private:
     int mHurt = 0;
     bool mSwingReversed = false;
     bool mTrailStarted = false;
+    int mStep = -1;
+    int mPrintedStep = -1;
+    bool mMagnetBoots = false;
+    std::array<std::array<u32, 3>, 2> mMagnetEmitters{};
     std::array<u32, 3> mWindEmitters{};
     J3DModel* mpWindModel = nullptr;
     J3DAnmTextureSRTKey* mpWindTexture = nullptr;

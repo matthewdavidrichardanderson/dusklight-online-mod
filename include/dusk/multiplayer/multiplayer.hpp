@@ -132,6 +132,8 @@ struct PeerPoseSnapshot {
     std::optional<FreezeVisual> freeze;
     int swing = 0;
     int hurt = 0;
+    int step = 0;
+    bool magnetBoots = false;
     std::optional<BoomerangWind> boomerangWind;
     bool valid = false;
     // Receiver-only clock; never serialized or used for network acknowledgement.

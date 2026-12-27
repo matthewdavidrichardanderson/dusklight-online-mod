@@ -2,8 +2,10 @@
 #include "d/actor/d_a_remote_link.h"
 #include "d/actor/d_a_alink.h"
 #include "d/d_com_inf_game.h"
+#include "d/d_k_wmark.h"
 #include "d/d_particle.h"
 #include "dusk/frame_interpolation.h"
+#include "f_op/f_op_overlap_mng.h"
 #include "JSystem/J3DGraphAnimator/J3DAnimation.h"
 #include "JSystem/J3DGraphAnimator/J3DJoint.h"
 #include "JSystem/JParticle/JPAParticle.h"
@@ -65,6 +67,9 @@ void daRemoteLink_c::stopActionEffects() {
     mFreeze.reset();
     mFreezeShown = false;
     mSwing = mHurt = mSwordTrail.field_0x14 = 0;
+    mPrintedStep = -1;
+    mMagnetBoots = false;
+    for (auto& emitters : mMagnetEmitters) stopEmitters(emitters);
     if (mWind) stopWind();
 }
 
@@ -138,9 +143,74 @@ void daRemoteLink_c::updateSwordTrail() {
     mTrailStarted = true;
 }
 
+void daRemoteLink_c::setRemoteSteps(int step, bool magnet) {
+    mStep = step;
+    mMagnetBoots = magnet;
+}
+
+void daRemoteLink_c::updateFootprints() {
+    if (mStep == mPrintedStep) return;
+    const bool fresh = mPrintedStep >= 0;
+    mPrintedStep = mStep;
+    // A print reads Link while it is made, so none may be started while a load is taking him away.
+    auto* link = daAlink_getAlinkActorClass();
+    if (!fresh || !mpBodyModel || !link || dComIfGp_isEnableNextStage() || fopOvlpM_IsPeek() ||
+        fopOvlpM_IsDoingReq()) return;
+    const bool wolf = mVisualState.form == FORM_WOLF;
+    static constexpr int joints[2][4] = {{9, 14, 21, 26}, {19, 24, 31, 36}};
+    // The game sizes a print for the local player's form, not the walker's.
+    const fopKyM_CreateFunc resize = wolf ?
+        +[](void* mark) { static_cast<dkWmark_c*>(mark)->mpModel->setBaseScale(cXyz(1.1f, 1.0f, 0.6f)); return 1; } :
+        +[](void* mark) { static_cast<dkWmark_c*>(mark)->mpModel->setBaseScale(cXyz(1.0f, 1.0f, 1.0f)); return 1; };
+    layer_class* before = fpcLy_CurrentLayer();
+    fpcLy_SetCurrentLayer(static_cast<base_process_class*>(link)->layer_tag.layer);
+    for (int i = 0; i < 4; ++i) {
+        if (!(mStep >> i & 1)) continue;
+        if (joints[wolf][i] >= mpBodyModel->getModelData()->getJointNum()) continue;
+        MtxP foot = mpBodyModel->getAnmMtx(joints[wolf][i]);
+        cXyz pos, facing;
+        mDoMtx_multVecZero(foot, &pos);
+        mDoMtx_multVecSR(foot, &cXyz::BaseX, &facing);
+        fopKyM_create(fpcNm_WMARK_e, (mStep >> 4 & 3) | facing.atan2sX_Z() << 16, &pos, nullptr, resize);
+    }
+    fpcLy_SetCurrentLayer(before);
+}
+
+void daRemoteLink_c::updateMagnetBoots() {
+    auto& boots = mpHeavyBootModels;
+    const bool on = mMagnetBoots && mRemoteHeavyBoots && mVisualState.form != FORM_WOLF &&
+                    mpBodyModel && boots[0] && boots[1];
+    float height[2]{};
+    if (on) {
+        MtxP body = mpBodyModel->getBaseTRMtx();
+        for (int i = 0; i < 2; ++i) {
+            MtxP foot = boots[i]->getAnmMtx(3);
+            for (int axis = 0; axis < 3; ++axis) height[i] += foot[axis][3] * body[axis][1];
+        }
+    }
+    static constexpr u16 ids[] = {ID_ZI_J_HB_MAGNE_A, ID_ZI_J_HB_MAGNE_B, ID_ZI_J_HB_MAGNE_C};
+    for (int i = 0; i < 2; ++i) {
+        // Only a planted foot glows.
+        if (!on || height[i] - height[1 - i] >= 6.0f) {
+            stopEmitters(mMagnetEmitters[i]);
+            continue;
+        }
+        for (int j = 0; j < 3; ++j) {
+            auto& id = mMagnetEmitters[i][j];
+            id = dComIfGp_particle_set(id, ids[j], &current.pos, &tevStr, nullptr, nullptr, 0xFF,
+                                       nullptr, -1, nullptr, nullptr, nullptr);
+            dComIfGp_particle_levelEmitterOnEventMove(id);
+            if (auto* emitter = dComIfGp_particle_getEmitter(id))
+                emitter->setGlobalRTMatrix(boots[i]->getAnmMtx(j == 1 ? 1 : 2));
+        }
+    }
+}
+
 void daRemoteLink_c::updateActionEffects() {
     updateFreezeEffect();
     updateSwordTrail();
+    updateFootprints();
+    updateMagnetBoots();
     if (mSpinEffect == SpinEffect::None) return;
     const bool mounted = mSpinEffect == SpinEffect::Horse;
     if (!mpBodyModel || mVisualState.form == FORM_WOLF ||

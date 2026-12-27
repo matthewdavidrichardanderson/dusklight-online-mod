@@ -8445,8 +8445,14 @@ int daRemoteLink_c::Draw() {
     }
 
     if (mRemoteHeavyBoots && mVisualState.form != FORM_WOLF) {
-        drawModel(mpHeavyBootModels[0]);
-        drawModel(mpHeavyBootModels[1]);
+        const GXColorS10 color = tevStr.TevColor;
+        for (int i = 0; i < 2; ++i) {
+            if (dComIfGp_particle_getEmitter(mMagnetEmitters[i][0]) != NULL) {
+                tevStr.TevColor.r = tevStr.TevColor.g = tevStr.TevColor.b = 5;
+            }
+            drawModel(mpHeavyBootModels[i]);
+            tevStr.TevColor = color;
+        }
     }
 
     if (mHeldItemMatrixValid) {
