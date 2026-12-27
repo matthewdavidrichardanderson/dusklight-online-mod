@@ -1455,6 +1455,9 @@ void sync_remote_link_actor_dummies(const std::map<std::string, PeerPoseSnapshot
             presentationMode == ReceiverPresentationMode::SemanticGameplay &&
                     display_remote_midna_enabled() ?
                 pose.semanticMidna : std::nullopt);
+        dusklight_online::game::set_mounts(actor,
+            presentationMode == ReceiverPresentationMode::SemanticGameplay ? pose.mounts : std::nullopt,
+            static_cast<s16>(presentedAngleY - static_cast<s16>(pose.angleY)));
         const bool applyActionState =
             presentationMode != ReceiverPresentationMode::SemanticGameplay ||
             dummy.semanticActionSequence != (pose.presentationSequence ? pose.presentationSequence : pose.sequence);

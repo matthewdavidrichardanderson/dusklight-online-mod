@@ -162,13 +162,13 @@ endfunction()
 
 dusklight_remote_link_require_sha256(
     "src/d/actor/d_a_remote_link.cpp"
-    "ec020f1adb4d1d0803cf50a4a324b34bb5ceb23c8d29f87ac637f9d94fcbc2c6")
+    "d3edd83260eaebc0d4ed4edc8d0c051e1cde03c045c2ec24b5bb7ce4895fa937")
 dusklight_remote_link_require_sha256(
     "include/d/actor/d_a_remote_link.h"
     "63872608a28bd852c76cd6f408ea0ef04165da232aaccc32fc8d5e250e557120")
 dusklight_remote_link_require_sha256(
     "src/dusk/multiplayer/remote_link_dummy.cpp"
-    "8a8923bb77de41a56eee2f706ef7cc9266de560984ed7d2b08b80ca6c699cc80")
+    "9d60052e499aee48563939051ab55904425a4f81ec0476050bcb90cb59826eb4")
 dusklight_remote_link_require_sha256(
     "include/dusk/multiplayer/remote_link_dummy.hpp"
     "81d9de50e0e35da8e7607845492d110f728d429a775f5569afe03fa4cc89b742")
@@ -471,6 +471,7 @@ set(ONLINE_GAME_SOURCES
     src/game/remote_link.cpp
     src/game/remote_effects.cpp
     src/game/remote_link_dummy.cpp
+    src/game/mounts.cpp
     src/game/semantic_midna.cpp
 )
 

@@ -1,5 +1,6 @@
 #pragma once
 
+#include "dusklight_online/game/mounts.hpp"
 #include "dusklight_online/game/semantic_midna.hpp"
 
 #include <array>
@@ -271,6 +272,7 @@ struct PeerPoseSnapshot {
     bool midnaHairDraw = false;
     bool midnaShadowForm = false;
     std::optional<dusklight_online::game::SemanticMidnaPose> semanticMidna;
+    std::optional<dusklight_online::game::MountPose> mounts;
     bool heavyBoots = false;
     bool zoraMaskDraw = false;
     bool magicArmorPowered = true;

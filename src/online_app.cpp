@@ -8,6 +8,7 @@
 #include "dusklight_online/game/skins.hpp"
 #include "dusklight_online/game/game_adapter.hpp"
 #include "dusklight_online/game/local_pose.hpp"
+#include "dusklight_online/game/mounts.hpp"
 #include "dusklight_online/game/protocol_router.hpp"
 #include "dusklight_online/game/visual_bridge.hpp"
 #include "dusklight_online/game/voice_chat.hpp"
@@ -322,7 +323,8 @@ window content pane.online-lobby-choice-pane {
     flex-flow: column;
     align-items: stretch;
 }
-window content pane.online-lobby-choice-pane > select-button.group-button {
+window content pane.online-lobby-choice-pane > select-button.group-button,
+window content pane.online-session-pane > select-button.group-button {
     align-self: stretch;
 }
 .online-state {
@@ -1038,6 +1040,8 @@ void OnlineApp::update() {
         // retained only as an explicit developer diagnostic and is never a room
         // setting that another peer can enable or disable.
         const bool matrixStreamingEnabled = game::matrix_streaming_enabled();
+        game::show_mounts(bool_value(config_.displayEpona, true), bool_value(config_.displayKargarok, true),
+                          bool_value(config_.displayZelda, true));
         game_->update(syncFlagsEnabled, syncWorldEnabled, remoteModelEnabled,
                       bool_value(config_.nameLabels, true), bool_value(config_.displayMidna, true),
                       matrixStreamingEnabled,
@@ -1220,6 +1224,9 @@ ModResult OnlineApp::register_config(ModError* error) {
         BoolVar{"sync-prompts", false, &config_.syncPrompts},
         BoolVar{"save-recovery", true, &config_.saveRecovery},
         BoolVar{"display-midna", true, &config_.displayMidna},
+        BoolVar{"display-epona", true, &config_.displayEpona},
+        BoolVar{"display-kargarok", true, &config_.displayKargarok},
+        BoolVar{"display-zelda", true, &config_.displayZelda},
         BoolVar{"remote-collision", true, &config_.remoteCollision},
         BoolVar{"pvp", true, &config_.pvp},
         BoolVar{"player-list-overlay", false, &config_.playerList},
@@ -2099,10 +2106,11 @@ ModResult OnlineApp::build_settings_tab(ModContext*, UiWindowHandle, UiElementHa
         left, UI_CONTROL_TOGGLE, "Name labels", app.config_.nameLabels,
         0, 0, 1, 0, nullptr, nullptr, nullptr, nullptr,
         "<p>Show each connected player's name above their Link model.</p>");
-    add_bound_control(
-        left, UI_CONTROL_TOGGLE, "Remote Midna", app.config_.displayMidna,
-        0, 0, 1, 0, nullptr, nullptr, nullptr, nullptr,
-        "<p>Show other players' Midna when she rides Wolf Link or appears in her shadow form. When off, her data is not sent to you, which saves bandwidth.</p>");
+    UiGroupDesc companions = UI_GROUP_DESC_INIT;
+    companions.label = "Remote companions";
+    companions.build = &OnlineApp::build_companion_settings;
+    companions.user_data = &app;
+    svc_ui->pane_add_group(mod_ctx, left, right, &companions, nullptr);
     add_bound_control(
         left, UI_CONTROL_TOGGLE, "Player list overlay", app.config_.playerList,
         0, 0, 1, 0, nullptr, nullptr, nullptr, nullptr,
@@ -2110,6 +2118,24 @@ ModResult OnlineApp::build_settings_tab(ModContext*, UiWindowHandle, UiElementHa
     svc_ui->pane_add_section(mod_ctx, right, "Session options");
     svc_ui->pane_add_text(mod_ctx, right,
                           "Select an option to see its description.", nullptr);
+    return MOD_OK;
+}
+
+bool OnlineApp::zelda_setting_locked(ModContext*, void* data) {
+    const auto& app = *static_cast<OnlineApp*>(data);
+    return !app.bool_value(app.config_.displayEpona, true);
+}
+
+ModResult OnlineApp::build_companion_settings(ModContext*, UiElementHandle pane, void* data, ModError*) {
+    auto& app = *static_cast<OnlineApp*>(data);
+    svc_ui->pane_add_section(mod_ctx, pane, "Remote companions");
+    svc_ui->pane_add_text(mod_ctx, pane,
+                          "Choose who you see with other players. Zelda rides with Epona, so she needs Epona on.", nullptr);
+    add_bound_control(pane, UI_CONTROL_TOGGLE, "Midna", app.config_.displayMidna);
+    add_bound_control(pane, UI_CONTROL_TOGGLE, "Epona", app.config_.displayEpona);
+    add_bound_control(pane, UI_CONTROL_TOGGLE, "Kargarok", app.config_.displayKargarok);
+    add_bound_control(pane, UI_CONTROL_TOGGLE, "Zelda", app.config_.displayZelda, 0, 0, 1, 0,
+                      &OnlineApp::zelda_setting_locked, &app);
     return MOD_OK;
 }
 

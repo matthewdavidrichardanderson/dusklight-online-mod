@@ -2,6 +2,7 @@
 #include "dusklight_online/game/local_pose.hpp"
 #include "dusklight_online/game/audio_bridge.hpp"
 #include "dusklight_online/game/local_event_visibility.hpp"
+#include "dusklight_online/game/mounts.hpp"
 #include "dusklight_online/game/semantic_midna.hpp"
 
 #include "d/dolzel.h"
@@ -705,6 +706,11 @@ bool build_local_pose(uint32_t sequence, bool manualSyncReady,
     };
     if (semanticGameplay && sendMidna && !matrixStreamingEnabled) {
         capture_semantic_midna(state, *link);
+    }
+    if (semanticGameplay && bodyRootValid) {
+        if (auto mounts = capture_mounts(*link); !mounts.empty()) {
+            state["mounts"] = {{"data", json::binary(std::move(mounts))}};
+        }
     }
     if (semanticGameplay && spinnerVisualValid) {
         // Spinner is reconstructed as a passive display model. These are the

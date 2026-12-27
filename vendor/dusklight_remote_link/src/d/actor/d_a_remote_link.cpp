@@ -14,6 +14,7 @@
 #include "d/dolzel_rel.h"  // IWYU pragma: keep
 
 #include "d/actor/d_a_remote_link.h"
+#include "dusklight_online/game/mounts.hpp"
 #include "dusklight_online/game/remote_actor_bridge.hpp"
 #include "dusklight_online/sync/actor_sync.hpp"
 #include "dusklight_online/game/local_event_visibility.hpp"
@@ -4413,6 +4414,7 @@ int daRemoteLink_c::Execute() {
     }
 
     if (!mRemotePresentationVisible) {
+        dusklight_online::game::update_mounts(this, NULL);
         stopActionEffects();
         stopSemanticMidnaEffects();
         stopRemoteWaterDrops();
@@ -4450,6 +4452,7 @@ int daRemoteLink_c::Execute() {
         setBaseMtx();
         calcModels();
         updateRemotePresentedItemVisual(false);
+        dusklight_online::game::update_mounts(this, mpBodyModel);
     } else {
         updateRemoteTransformEffectModel(false);
     }
@@ -5299,6 +5302,7 @@ void daRemoteLink_c::applyRemoteBodyMatrixInterpolationForPresentation() {
     // semantic/body replacement matrices have reached their render-frame pose.
     updatePvpAttentionTarget();
     applyInterpolatedRemoteAttachments();
+    dusklight_online::game::align_mounts(this, mpBodyModel);
     alignSemanticMidnaForPresentation();
 }
 
@@ -8196,7 +8200,8 @@ int daRemoteLink_c::Draw() {
         mRemoteIronBallVisualValid || mRemoteCopyRodVisualValid ||
         mRemoteFishingRodVisualValid || mRemoteSpinnerVisualValid ||
         mHookTipMatrixValid || mHookSubTipMatrixValid ||
-        mArrowMatrixValid || mItemActorMatrixValid || mRideActorMatrixValid;
+        mArrowMatrixValid || mItemActorMatrixValid || mRideActorMatrixValid ||
+        dusklight_online::game::has_mounts(this);
     if (!hasExtendedEquipment && dComIfGp_event_moveApproval(this) != 2 &&
         fopAcM_cullingCheck(this)) {
         return TRUE;
@@ -8217,6 +8222,8 @@ int daRemoteLink_c::Draw() {
                      current.pos.x, current.pos.y, current.pos.z);
         sDrawLogCount++;
     }
+
+    dusklight_online::game::draw_mounts(this);
 
     const u8 savedLightInitTimer = g_env_light.light_init_timer;
     const bool forceRemoteLightInit = tevStr.mInitTimer != 0;
@@ -8417,6 +8424,7 @@ int daRemoteLink_c::Delete() {
     stopRemoteActiveSounds();
     stopActionEffects();
     releaseSemanticMidna();
+    dusklight_online::game::release_mounts(this);
     for (u32 i = 0; i < ARRAY_SIZE(mBlendBckCache); ++i) {
         releaseBckCacheEntry(mBlendBckCache[i]);
     }

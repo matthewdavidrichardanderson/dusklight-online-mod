@@ -1,4 +1,5 @@
 #include "dusklight_online/game/remote_pose.hpp"
+#include "game/mounts_codec.hpp"
 #include "game/semantic_midna_codec.hpp"
 
 #include <nlohmann/json.hpp>
@@ -1385,6 +1386,12 @@ bool decode_peer_pose(const json& message, const std::string& peerId,
                 return false;
             }
             pose.bottleVisualValid = true;
+        }
+        pose.mounts.reset();
+        if (std::string mounts; pose.visualMode == PeerPoseSnapshot::VisualMode::SemanticGameplay &&
+            state.contains("mounts") && packed_bytes(state.at("mounts"), mounts)) {
+            pose.mounts = decode_mounts({reinterpret_cast<const uint8_t*>(mounts.data()), mounts.size()});
+            if (pose.mounts) pose.mounts->sequence = pose.sequence;
         }
         pose.rideActorKind = state.value("ride_actor_kind", 0);
         pose.spinnerVisualValid = state.value("spinner_visual_valid", false);

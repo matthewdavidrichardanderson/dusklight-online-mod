@@ -6,8 +6,11 @@
 #include "dusklight_online/sync/actor_sync.hpp"
 #include "dusk/multiplayer/multiplayer.hpp"
 
+#include "d/actor/d_a_alink.h"
 #include "d/actor/d_a_nbomb.h"
 #include "f_op/f_op_actor_mng.h"
+#include "f_op/f_op_overlap_mng.h"
+#include "f_pc/f_pc_layer.h"
 #include "mods/service.hpp"
 #include "mods/svc/hook.hpp"
 
@@ -108,11 +111,19 @@ void prepare(daNbomb_c* bomb, Copy& copy) {
     cLib_offBit<u32>(bomb->attention_info.flags, fopAc_AttnFlag_CARRY_e);
 }
 
+// A bomb reads Link while it is made, so none may be started while a load is taking him away.
+bool can_create() {
+    return daAlink_getAlinkActorClass() != nullptr && !dComIfGp_isEnableNextStage() && !fopOvlpM_IsPeek() && !fopOvlpM_IsDoingReq();
+}
+
 void create_copy(const std::pair<std::string, int32_t>& key, Copy& copy) {
     if (++copy.tries > 4) { copy.done = true; return; }
     cXyz pos(copy.packet.x, copy.packet.y, copy.packet.z);
     csXyz angle(0, copy.packet.angleY, 0);
+    layer_class* before = fpcLy_CurrentLayer();
+    fpcLy_SetCurrentLayer(static_cast<base_process_class*>(daAlink_getAlinkActorClass())->layer_tag.layer);
     copy.pid = fopAcM_create(fpcNm_NBOMB_e, create_param(copy), &pos, copy.packet.room, &angle, nullptr, -1);
+    fpcLy_SetCurrentLayer(before);
     copy.ready = false;
     if (copy.pid != fpcM_ERROR_PROCESS_ID_e) sCopyIds[copy.pid] = key;
     if (copy.exploded) copy.done = true;
@@ -291,7 +302,7 @@ void update_bombs() {
             copy.done = true;
         } else if (bomb != nullptr) {
             prepare(bomb, copy);
-        } else if (!copy.done && (copy.pid == fpcM_ERROR_PROCESS_ID_e || !fpcM_IsCreating(copy.pid))) {
+        } else if (!copy.done && can_create() && (copy.pid == fpcM_ERROR_PROCESS_ID_e || !fpcM_IsCreating(copy.pid))) {
             create_copy(it->first, copy);
         }
         ++it;

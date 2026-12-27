@@ -1,4 +1,5 @@
 #include "dusklight_online/game/local_pose.hpp"
+#include "dusklight_online/game/mounts.hpp"
 #include "game/semantic_midna_codec.hpp"
 
 #include "d/dolzel.h"
@@ -581,7 +582,9 @@ void capture_semantic_midna(nlohmann::json& state, daAlink_c& link) {
     }
     pose.yaw = midna->shape_angle.y;
     if (pose.form != SemanticMidnaPose::Form::Rider) {
-        pose.offset = relative_position(midna->current.pos, link.current.pos);
+        cXyz position = midna->current.pos;
+        if (midna->mpKago != nullptr) mDoMtx_multVecZero(midna->mpShadowModel->getBaseTRMtx(), &position);
+        pose.offset = relative_position(position, link.current.pos);
     }
     if (shadow) {
         const auto frame = [](const J3DAnmBase* animation) {
@@ -838,12 +841,14 @@ void daRemoteLink_c::alignSemanticMidnaForPresentation() {
     const auto& parts = shadow ? mSemanticMidnaShadowParts : mSemanticMidnaRiderParts;
     if (body == nullptr) return;
 
-    if (pose.form == SemanticMidnaPose::Form::Rider && mSemanticMidnaRiderAnchorValid &&
-        mVisualState.form == FORM_WOLF && mpBodyModel != nullptr &&
-        mpBodyModel->getModelData()->getJointNum() > kWolfRiderJoint) {
+    const bool riding = pose.form == SemanticMidnaPose::Form::Rider;
+    auto* carrier = riding ? mpBodyModel : dusklight_online::game::midna_seat(this);
+    const u16 seat = riding ? kWolfRiderJoint : dusklight_online::game::kMidnaSeatJoint;
+    if (mSemanticMidnaRiderAnchorValid && carrier != nullptr && (!riding || mVisualState.form == FORM_WOLF) &&
+        carrier->getModelData()->getJointNum() > seat) {
         Mtx wolfSaddle;
         Mtx riderSaddle;
-        const auto saddle = mpBodyModel->getAnmMtx(kWolfRiderJoint);
+        const auto saddle = carrier->getAnmMtx(seat);
         const bool wolfInterpolated = dusk::frame_interp::lookup_replacement(saddle, wolfSaddle);
         const bool riderInterpolated = dusk::frame_interp::lookup_replacement(
             mSemanticMidnaRiderAnchor, riderSaddle);
@@ -994,7 +999,21 @@ void daRemoteLink_c::drawSemanticMidna() {
         mDoMtx_stack_c::get()[0][3] = rider.x;
         mDoMtx_stack_c::get()[1][3] = rider.y;
         mDoMtx_stack_c::get()[2][3] = rider.z;
+    } else if (auto* bird = dusklight_online::game::midna_seat(this)) {
+        const auto saddle = bird->getAnmMtx(dusklight_online::game::kMidnaSeatJoint);
+        if (!mSemanticMidnaRiderAnchorValid) forgetSemanticMidnaMatrices();
+        if (svc_interp != nullptr && dusk::frame_interp::is_sim_frame()) {
+            mDoMtx_copy(saddle, mSemanticMidnaRiderAnchor);
+            svc_interp->record_mtx(mod_ctx, mSemanticMidnaRiderAnchor);
+            mSemanticMidnaRiderAnchorValid = true;
+        }
+        csXyz angle;
+        mDoMtx_MtxToRot(saddle, &angle);
+        mDoMtx_stack_c::transS(saddle[0][3], saddle[1][3], saddle[2][3]);
+        mDoMtx_stack_c::ZXYrotM(angle);
+        mDoMtx_stack_c::transM(0.0f, -98.0f, 17.0f);
     } else {
+        if (mSemanticMidnaRiderAnchorValid) forgetSemanticMidnaMatrices();
         mDoMtx_stack_c::transS(offset_position(current.pos, pose.offset));
         mDoMtx_stack_c::YrotM(pose.yaw);
     }

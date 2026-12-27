@@ -64,6 +64,9 @@ private:
         ConfigVarHandle syncPrompts = 0;
         ConfigVarHandle saveRecovery = 0;
         ConfigVarHandle displayMidna = 0;
+        ConfigVarHandle displayEpona = 0;
+        ConfigVarHandle displayKargarok = 0;
+        ConfigVarHandle displayZelda = 0;
         ConfigVarHandle remoteCollision = 0;
         ConfigVarHandle pvp = 0;
         ConfigVarHandle playerList = 0;
@@ -240,6 +243,7 @@ public:
                                      UiElementHandle, void*, ModError*);
     static ModResult build_advanced_tab(ModContext*, UiWindowHandle, UiElementHandle,
                                         UiElementHandle, void*, ModError*);
+    static ModResult build_companion_settings(ModContext*, UiElementHandle, void*, ModError*);
     static ModResult build_host_direct_settings(ModContext*, UiElementHandle, void*, ModError*);
     static ModResult build_host_relay_settings(ModContext*, UiElementHandle, void*, ModError*);
     static ModResult build_join_direct_settings(ModContext*, UiElementHandle, void*, ModError*);
@@ -296,6 +300,7 @@ public:
     static bool room_setting_locked(ModContext*, void*);
     static bool remote_collision_setting_locked(ModContext*, void*);
     static bool pvp_setting_locked(ModContext*, void*);
+    static bool zelda_setting_locked(ModContext*, void*);
     static bool sync_bosses_setting_locked(ModContext*, void*);
     static void dummy_model_get(ModContext*, void*, UiControlValue*);
     static void dummy_model_set(ModContext*, void*, const UiControlValue*);
