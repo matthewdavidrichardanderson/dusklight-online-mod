@@ -2651,18 +2651,7 @@ void* daRemoteLink_c::loadFaceAnimation(u16 i_resId, u16 i_arcNo, u8** o_buffer)
     // archive. Default gameplay face resources live in the global animation
     // archive and need an owned backing buffer for the converted J3D object.
     if (i_arcNo != 0xFFFF) {
-        static const char* const arcNames[] = {
-            "alSumou", "B_oh", "TWGate_Lk", "TWGate_Wf",
-            "B_DR", "Lv6Gate", "B_gnd", "B_mgn",
-        };
-        // A room-specific demo archive is not a stable public mod interface.
-        // Leave that rare face state unchanged instead of importing another
-        // host symbol; ordinary and priority gameplay faces use 0xFFFF.
-        if (i_arcNo == 0) return NULL;
-        if (i_arcNo <= ARRAY_SIZE(arcNames)) {
-            return dComIfG_getObjectRes(arcNames[i_arcNo - 1], i_resId);
-        }
-        return NULL;
+        return dusklight_online::game::scene_animation(i_arcNo, i_resId);
     }
 
     JKRArchive* anmArchive = dComIfGp_getAnmArchive();
@@ -2826,8 +2815,15 @@ J3DAnmTransform* daRemoteLink_c::getBlendSlotBck(int i_slot, u16 i_resId,
         return NULL;
     }
 
+    // A scene archive can be freed or reloaded while its motion is playing.
+    J3DAnmTransform* shared = i_arcNo == 0xFFFF ? NULL :
+        static_cast<J3DAnmTransform*>(loadFaceAnimation(i_resId, i_arcNo, NULL));
     BckCacheEntry& entry = mBlendBckCache[i_slot];
-    if (entry.resId == i_resId && entry.arcNo == i_arcNo && entry.bck != NULL) {
+    if (entry.resId == i_resId && entry.arcNo == i_arcNo && entry.bck != NULL &&
+        (i_arcNo == 0xFFFF ||
+         (shared != NULL && shared->mRotData == entry.bck->mRotData &&
+          shared->mTransData == entry.bck->mTransData)))
+    {
         return entry.bck;
     }
 
@@ -2837,8 +2833,6 @@ J3DAnmTransform* daRemoteLink_c::getBlendSlotBck(int i_slot, u16 i_resId,
     if (i_arcNo == 0xFFFF) {
         bck = loadMotionBck(i_resId, &buffer);
     } else {
-        J3DAnmTransform* shared = static_cast<J3DAnmTransform*>(
-            loadFaceAnimation(i_resId, i_arcNo, NULL));
         if (shared != NULL) {
             JKRHeap* previousHeap = mDoExt_setCurrentHeap(mpArcHeap);
             switch (shared->getKind()) {
@@ -2932,8 +2926,8 @@ bool daRemoteLink_c::configureBlendSlot(int i_slot, u16 i_bck, u16 i_arcNo,
     }
 
     if (i_arcNo != 0xFFFF &&
-        !dusklight_online::game::ganon_clash_animation_archive(
-            mRemoteProcId, mVisualState.form == FORM_WOLF, i_arcNo)) {
+        !dusklight_online::game::scene_animation_archive(
+            mVisualState.form == FORM_WOLF, i_arcNo)) {
         return false;
     }
 
@@ -2942,6 +2936,11 @@ bool daRemoteLink_c::configureBlendSlot(int i_slot, u16 i_bck, u16 i_arcNo,
     // slot overwrite another slot's frame while the blend calculator is using
     // it (notably during jump-attack transitions).
     J3DAnmTransform* bck = getBlendSlotBck(i_slot, i_bck, i_arcNo);
+    if (bck == NULL && i_arcNo != 0xFFFF) {
+        bck = getBlendSlotBck(i_slot, mVisualState.form == FORM_WOLF ?
+                                          dRes_ID_ALANM_BCK_WL_WAITA_e :
+                                          dRes_ID_ALANM_BCK_WAITS_e, 0xFFFF);
+    }
     if (bck == NULL) {
         mBlendAnmPacks[i_slot].setAnmTransform(NULL);
         mBlendAnmPacks[i_slot].setRatio(0.0f);
@@ -4667,15 +4666,24 @@ void daRemoteLink_c::setRemoteAnimationSourceState(u16 i_underArc0, u16 i_underA
 void daRemoteLink_c::setRemoteFaceState(u16 i_bck, u16 i_bckArc, f32 i_bckFrame,
                                         u16 i_btp, u16 i_btpArc, f32 i_btpFrame,
                                         u16 i_btk, u16 i_btkArc, f32 i_btkFrame) {
-    mRemoteFaceBck = i_bck;
-    mRemoteFaceBckArc = i_bckArc;
-    mRemoteFaceBckFrame = i_bckFrame;
-    mRemoteFaceBtp = i_btp;
-    mRemoteFaceBtpArc = i_btpArc;
-    mRemoteFaceBtpFrame = i_btpFrame;
-    mRemoteFaceBtk = i_btk;
-    mRemoteFaceBtkArc = i_btkArc;
-    mRemoteFaceBtkFrame = i_btkFrame;
+    // Outside the Ganondorf fights a scene archive can be freed while its face is
+    // still attached to the model, so keep the last ordinary face instead.
+    const auto usable = [](u16 arc) { return arc == 0xFFFF || arc == 7 || arc == 8; };
+    if (usable(i_bckArc)) {
+        mRemoteFaceBck = i_bck;
+        mRemoteFaceBckArc = i_bckArc;
+        mRemoteFaceBckFrame = i_bckFrame;
+    }
+    if (usable(i_btpArc)) {
+        mRemoteFaceBtp = i_btp;
+        mRemoteFaceBtpArc = i_btpArc;
+        mRemoteFaceBtpFrame = i_btpFrame;
+    }
+    if (usable(i_btkArc)) {
+        mRemoteFaceBtk = i_btk;
+        mRemoteFaceBtkArc = i_btkArc;
+        mRemoteFaceBtkFrame = i_btkFrame;
+    }
 }
 
 void daRemoteLink_c::maybeSpawnRemoteBombExplosion(int i_nextItemActorKind) {

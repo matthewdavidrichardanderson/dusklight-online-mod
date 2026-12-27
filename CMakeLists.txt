@@ -162,13 +162,13 @@ endfunction()
 
 dusklight_remote_link_require_sha256(
     "src/d/actor/d_a_remote_link.cpp"
-    "d3edd83260eaebc0d4ed4edc8d0c051e1cde03c045c2ec24b5bb7ce4895fa937")
+    "15b4e19ecde563150bda308796833234b7536ed5035404060adea0c1278061f1")
 dusklight_remote_link_require_sha256(
     "include/d/actor/d_a_remote_link.h"
     "63872608a28bd852c76cd6f408ea0ef04165da232aaccc32fc8d5e250e557120")
 dusklight_remote_link_require_sha256(
     "src/dusk/multiplayer/remote_link_dummy.cpp"
-    "9d60052e499aee48563939051ab55904425a4f81ec0476050bcb90cb59826eb4")
+    "0be7ef17f1d31c98917699968299a272a17f62da8001743697b8ffa80aa18891")
 dusklight_remote_link_require_sha256(
     "include/dusk/multiplayer/remote_link_dummy.hpp"
     "81d9de50e0e35da8e7607845492d110f728d429a775f5569afe03fa4cc89b742")

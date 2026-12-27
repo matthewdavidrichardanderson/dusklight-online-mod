@@ -8,11 +8,19 @@
 
 namespace dusklight_online::game {
 
-// TP stores these two Ganondorf clash motions in boss archives rather than
-// Link's global animation archive. Other event motions remain unsupported.
-inline bool ganon_clash_animation_archive(int procId, bool isWolf, int arcNo) {
-    return (isWolf && procId == daAlink_c::PROC_WOLF_GANON_CATCH && arcNo == 8) ||
-           (!isWolf && procId == daAlink_c::PROC_SWORD_PUSH && arcNo == 7);
+// Link's boss, Twilight gate and Master Sword motions live in the archive of the
+// scene that uses them. Sumo (1) swaps his body too and cutscenes are archive 0.
+inline bool scene_animation_archive(bool isWolf, int arcNo) {
+    return isWolf ? arcNo == 4 || arcNo == 8 : (arcNo >= 2 && arcNo <= 7 && arcNo != 4);
+}
+
+inline void* scene_animation(int arcNo, u16 resId) {
+    static const char* const names[] = {
+        "alSumou", "B_oh", "TWGate_Lk", "TWGate_Wf",
+        "B_DR", "Lv6Gate", "B_gnd", "B_mgn",
+    };
+    if (arcNo < 1 || arcNo > 8) return nullptr;
+    return dComIfG_getObjectRes(names[arcNo - 1], resId);
 }
 
 inline bool local_link_in_load_exit(daAlink_c* link) {
