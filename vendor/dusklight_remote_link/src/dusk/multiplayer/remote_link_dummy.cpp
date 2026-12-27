@@ -15,6 +15,7 @@
 #include "d/d_com_inf_game.h"
 #include "dusk/logging.h"
 #include "dusklight_online/logging.hpp"
+#include "dusklight_online/sync/actor_sync.hpp"
 #include "dusklight_online/game/remote_visibility.hpp"
 #include "dusklight_online/game/local_event_visibility.hpp"
 #include "f_op/f_op_overlap_mng.h"
@@ -39,6 +40,10 @@ struct RemoteLinkActorDummy {
     uint32_t logCount = 0;
     uint32_t traceApplyTicks = 0;
     uint32_t lastTraceSequence = 0;
+    uint32_t shownSequence = 0;
+    uint64_t floor = 0;
+    cXyz floorShift{0.0f, 0.0f, 0.0f};
+    cXyz floorGap{0.0f, 0.0f, 0.0f};
     int clothesVariant = -1;
     int pendingClothesVariant = -1;
     bool isWolf = false;
@@ -195,8 +200,7 @@ bool dummy_trace_enabled() {
 
 bool semantic_animation_slot_supported(int bck, int arc, f32 ratio, int procId,
                                        bool isWolf) {
-    if (ratio < 0.0f || ratio > 1.0f) return false;
-    if (ratio <= 0.001f) return true;
+    if (std::fabs(ratio) <= 0.001f) return true;
     return bck > 0 && bck != 0xFFFF &&
            (arc == 0xFFFF ||
             dusklight_online::game::ganon_clash_animation_archive(procId, isWolf, arc));
@@ -281,6 +285,21 @@ void reset_semantic_presentation(RemoteLinkActorDummy& dummy,
     dummy.semanticStartHatShapeY = static_cast<s16>(pose.hatShapeY);
     dummy.semanticTargetHatShapeY = dummy.semanticStartHatShapeY;
     dummy.semanticPresentedHatShapeY = dummy.semanticStartHatShapeY;
+}
+
+// Keeps a player on the moving floor as it is on this screen. Stepping on or off eases over a few ticks.
+void keep_on_floor(const std::string& peerId, RemoteLinkActorDummy& dummy, cXyz& pos) {
+    float by[3];
+    const uint64_t floor = dusklight_online::sync::floor_shift(peerId, {pos.x, pos.y, pos.z}, by);
+    const cXyz shift(by[0], by[1], by[2]);
+    if (floor != dummy.floor) {
+        dummy.floor = floor;
+        dummy.floorGap = dummy.floorShift - shift;
+    }
+    dummy.floorGap *= 0.7f;
+    if (dummy.floorGap.abs2() < 0.01f) dummy.floorGap.zero();
+    dummy.floorShift = shift + dummy.floorGap;
+    pos += dummy.floorShift;
 }
 
 void update_semantic_presentation(RemoteLinkActorDummy& dummy,
@@ -583,27 +602,16 @@ void update_hookshot_presentation(RemoteLinkActorDummy& dummy,
         static_cast<s16>(pose.hookshotSubTopAngleZ));
 }
 
+// In flight it is on its own, so turning Link must not swing it around him.
 void update_boomerang_presentation(RemoteLinkActorDummy& dummy,
-                                   const PeerPoseSnapshot& pose,
-                                   const cXyz& sourceActorPos,
-                                   const cXyz& presentedActorPos,
-                                   s16 presentedActorYaw) {
+                                   const PeerPoseSnapshot& pose) {
     dummy.boomerangPresentationValid = pose.boomerangVisualValid;
     dummy.boomerangLinkAnchored = pose.boomerangLinkAnchored;
     if (!pose.boomerangVisualValid || pose.boomerangLinkAnchored) return;
-    const s16 yawDelta = static_cast<s16>(presentedActorYaw - pose.angleY);
-    const f32 sine = cM_ssin(yawDelta);
-    const f32 cosine = cM_scos(yawDelta);
-    const f32 relativeX = pose.boomerangX - sourceActorPos.x;
-    const f32 relativeZ = pose.boomerangZ - sourceActorPos.z;
-    dummy.boomerangPresentedPos.set(
-        presentedActorPos.x + cosine * relativeX + sine * relativeZ,
-        pose.boomerangY + presentedActorPos.y - sourceActorPos.y,
-        presentedActorPos.z - sine * relativeX + cosine * relativeZ);
-    dummy.boomerangPresentedAngle.set(
-        static_cast<s16>(pose.boomerangAngleX),
-        static_cast<s16>(pose.boomerangAngleY + yawDelta),
-        static_cast<s16>(pose.boomerangAngleZ));
+    dummy.boomerangPresentedPos.set(pose.boomerangX, pose.boomerangY, pose.boomerangZ);
+    dummy.boomerangPresentedAngle.set(static_cast<s16>(pose.boomerangAngleX),
+                                      static_cast<s16>(pose.boomerangAngleY),
+                                      static_cast<s16>(pose.boomerangAngleZ));
 }
 
 void update_lantern_presentation(RemoteLinkActorDummy& dummy,
@@ -1331,6 +1339,7 @@ void sync_remote_link_actor_dummies(const std::map<std::string, PeerPoseSnapshot
         actor->setRemoteTransformBridgeState(false, pose.isWolf, actorPos, 0,
                                              static_cast<s16>(pose.angleY), 0, 0);
         actor->setRemoteWaterDropState(pose.waterDropState, pose.sequence, pose.waterDropStrong);
+        dummy.shownSequence = pose.sequence;
         actor->setRemotePowerUpState(pose.powerUpTimer, pose.powerUpIntensity);
         actor->setRemotePresentationVisible(true);
         const bool matricesRequired =
@@ -1404,9 +1413,7 @@ void sync_remote_link_actor_dummies(const std::map<std::string, PeerPoseSnapshot
             update_hookshot_presentation(dummy, pose, actorPos,
                                          dummy.semanticPresentedPos,
                                          dummy.semanticPresentedYaw);
-            update_boomerang_presentation(dummy, pose, actorPos,
-                                          dummy.semanticPresentedPos,
-                                          dummy.semanticPresentedYaw);
+            update_boomerang_presentation(dummy, pose);
             dummy.copyRodPresentationValid = pose.copyRodVisualValid;
             dummy.copyRodTopUse = pose.copyRodTopUse;
             dummy.bowPresentationValid = pose.bowVisualValid;
@@ -1435,6 +1442,10 @@ void sync_remote_link_actor_dummies(const std::map<std::string, PeerPoseSnapshot
             dummy.bowPresentationValid = false;
             dummy.lanternPresentationValid = false;
         }
+        if (presentationMode == ReceiverPresentationMode::SemanticGameplay) {
+            keep_on_floor(peerId, dummy, presentedActorPos);
+        }
+        actor->setRider(peerId);
         actor->setRemotePose(presentedActorPos, presentedAngleY, static_cast<s8>(pose.room));
         actor->setRemoteSpinEffect(presentationMode == ReceiverPresentationMode::SemanticGameplay ?
             pose.spinEffect : SpinEffect::None, pose.spinLeft);
@@ -1569,10 +1580,8 @@ void sync_remote_link_actor_dummies(const std::map<std::string, PeerPoseSnapshot
         }
         if (presentationMode == ReceiverPresentationMode::SemanticGameplay &&
             dummy.boomerangPresentationValid) {
-            auto wind = pose.boomerangWind;
-            if (wind) wind->y = static_cast<s16>(wind->y + static_cast<s16>(presentedAngleY - pose.angleY));
             actor->setRemoteBoomerangVisualState(
-                true, dummy.boomerangLinkAnchored, wind, dummy.boomerangPresentedPos,
+                true, dummy.boomerangLinkAnchored, pose.boomerangWind, dummy.boomerangPresentedPos,
                 dummy.boomerangPresentedAngle);
         } else {
             actor->setRemoteBoomerangVisualState(false, false, std::nullopt, cXyz::Zero,
@@ -1633,7 +1642,8 @@ void sync_remote_link_actor_dummies(const std::map<std::string, PeerPoseSnapshot
             pose.bottleContentFrame);
         actor->setRemotePresentedItem(
             presentationMode == ReceiverPresentationMode::SemanticGameplay ?
-                pose.presentedItem : 0xFFFF);
+                pose.presentedItem : 0xFFFF,
+            pose.presentedPlaced, pose.presentedOffset, pose.presentedScale);
         dummy.presentationMode = presentationMode;
         RemoteBombObjectSnapshot bombObject;
         if (get_remote_bomb_object_for_peer(peerId, &bombObject)) {
@@ -1722,6 +1732,21 @@ bool get_remote_link_dummy_label_position(const std::string& peerId, cXyz* outPo
     daRemoteLink_c* actor = find_remote_link_actor(it->second);
     return actor != nullptr && actor->isRemotePresentationVisible() &&
            actor->getNameLabelPosition(outPos);
+}
+
+J3DModel* remote_link_body(const std::string& peerId, cXyz* pos, s16* yaw, bool* wolf) {
+    const auto it = sActorDummies.find(peerId);
+    daRemoteLink_c* actor = it != sActorDummies.end() ? find_remote_link_actor(it->second) : nullptr;
+    if (actor == nullptr) return nullptr;
+    *pos = actor->current.pos;
+    *yaw = actor->shape_angle.y;
+    *wolf = actor->isWolfForm();
+    return actor->getPresentedBody();
+}
+
+uint32_t remote_link_sequence(const std::string& peerId) {
+    const auto it = sActorDummies.find(peerId);
+    return it != sActorDummies.end() ? it->second.shownSequence : 0;
 }
 
 bool get_remote_link_dummy_peer_id_for_actor(fopAc_ac_c* actor, std::string* outPeerId) {

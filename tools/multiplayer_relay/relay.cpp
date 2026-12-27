@@ -86,6 +86,7 @@ constexpr uint8_t kUdpPacketTypePoseAck = 5;
 constexpr uint8_t kUdpPacketTypeRelayRegister = 6;
 constexpr uint8_t kUdpPacketTypeSemanticPoseMsgpack = 7;
 constexpr uint8_t kUdpPacketTypeVoiceOpus = 8;
+constexpr uint8_t kUdpPacketTypeActorState = 9;
 constexpr size_t kMaxUdpBytesPerClientSecond = 4 * 1024 * 1024;
 
 #pragma pack(push, 1)
@@ -1139,7 +1140,8 @@ private:
                  header.type != kUdpPacketTypeMidnaMsgpack &&
                  header.type != kUdpPacketTypePoseAck &&
                  header.type != kUdpPacketTypeSemanticPoseMsgpack &&
-                 header.type != kUdpPacketTypeVoiceOpus))
+                 header.type != kUdpPacketTypeVoiceOpus &&
+                 header.type != kUdpPacketTypeActorState))
             {
                 continue;
             }
@@ -1257,7 +1259,8 @@ private:
                 header.type == kUdpPacketTypeMidnaMsgpack;
             if (!pose && header.type != kUdpPacketTypeRemoteObject &&
                 header.type != kUdpPacketTypePoseAck &&
-                header.type != kUdpPacketTypeVoiceOpus) return;
+                header.type != kUdpPacketTypeVoiceOpus &&
+                 header.type != kUdpPacketTypeActorState) return;
             if (header.type == kUdpPacketTypeVoiceOpus &&
                 (header.sequence == 0 || header.chunkIndex != 0 || header.chunkCount != 1 ||
                  header.payloadSize <= 21 || header.payloadSize > 421 ||

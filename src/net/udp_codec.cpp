@@ -37,7 +37,7 @@ bool is_message_type(PacketType type) {
 
 bool is_known_type(uint8_t type) {
     return type >= static_cast<uint8_t>(PacketType::PoseJson) &&
-           type <= static_cast<uint8_t>(PacketType::VoiceOpus);
+           type <= static_cast<uint8_t>(PacketType::ActorState);
 }
 
 void copy_id(char (&destination)[kSenderIdBytes], std::string_view source) {
@@ -266,6 +266,19 @@ Datagram encode_remote_object(std::string_view senderId,
     return make_datagram(header, &object, sizeof(object));
 }
 
+Datagram encode_actor_state(std::string_view senderId, std::string_view recipientId,
+                            std::span<const uint8_t> payload) {
+    if (senderId.empty() || senderId.size() >= kSenderIdBytes || recipientId.empty() ||
+        recipientId.size() >= kSenderIdBytes || payload.empty() ||
+        payload.size() > kMaxActorStateBytes) return {};
+    std::vector<uint8_t> bytes(kSenderIdBytes + payload.size());
+    std::copy(recipientId.begin(), recipientId.end(), bytes.begin());
+    std::copy(payload.begin(), payload.end(), bytes.begin() + kSenderIdBytes);
+    const auto size = static_cast<uint16_t>(bytes.size());
+    return make_datagram(make_header(PacketType::ActorState, senderId, 0, 0, 1, size, size, size),
+                         bytes.data(), bytes.size());
+}
+
 Datagram encode_relay_registration(std::string_view clientId, std::string_view token) {
     if (token.empty() || token.size() > kChunkPayloadBytes) {
         return {};
@@ -338,6 +351,20 @@ DecodeResult Decoder::accept(std::span<const uint8_t> datagram) {
         }
         std::memcpy(&result.remoteObject, payload, sizeof(RemoteObjectPacket));
         result.kind = DecodeKind::RemoteObject;
+        return result;
+    }
+
+    if (type == PacketType::ActorState) {
+        if (header.chunkIndex != 0 || header.chunkCount != 1 ||
+            header.payloadSize <= kSenderIdBytes ||
+            header.payloadSize > kSenderIdBytes + kMaxActorStateBytes ||
+            header.compressedSize != header.payloadSize ||
+            header.uncompressedSize != header.payloadSize) return {};
+        const auto* end = std::find(payload, payload + kSenderIdBytes, uint8_t{0});
+        if (end == payload || end == payload + kSenderIdBytes) return {};
+        result.recipientId.assign(reinterpret_cast<const char*>(payload), end - payload);
+        result.actorState.assign(payload + kSenderIdBytes, payload + header.payloadSize);
+        result.kind = DecodeKind::ActorState;
         return result;
     }
 

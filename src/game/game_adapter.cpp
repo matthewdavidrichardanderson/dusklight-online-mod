@@ -13,6 +13,7 @@
 #include "dusklight_online/game/ooccoo_wire.hpp"
 #include "dusklight_online/game/audio_bridge.hpp"
 #include "dusklight_online/game/bomb_bridge.hpp"
+#include "dusklight_online/sync/actor_sync.hpp"
 #include "dusklight_online/game/collectible_visual_bridge.hpp"
 #include "dusklight_online/game/floor_switch_bridge.hpp"
 #include "dusklight_online/game/local_pose.hpp"
@@ -50,6 +51,7 @@
 #include "d/actor/d_a_alink.h"
 #include "d/actor/d_a_arrow.h"
 #include "d/actor/d_a_door_shutter.h"
+#include "d/actor/d_a_e_rdb.h"
 #include "d/actor/d_a_obj_mirror_table.h"
 #include "d/actor/d_a_obj_mirror_chain.h"
 #include "d/actor/d_a_obj_spinLift.h"
@@ -77,6 +79,7 @@
 #include "f_pc/f_pc_layer.h"
 #include "f_pc/f_pc_line.h"
 #include "f_pc/f_pc_line_iter.h"
+#include "mods/items.h"
 #include "mods/service.hpp"
 #include "mods/svc/item.h"
 #include "mods/svc/save.h"
@@ -352,6 +355,13 @@ daAlink_c* sSyntheticDamagePlayer = nullptr;
 dCcD_GObjInf* sSyntheticDamageObject = nullptr;
 cXyz* sSyntheticDamageVector = nullptr;
 bool sWorldSyncEnabled = false;
+bool sKingKeyShared = false;
+bool king_gives_key() {
+    if (!sWorldSyncEnabled || !dComIfGp_event_runCheck()) return false;
+    auto* king = dComIfGp_event_getPt1();
+    return king != nullptr && fopAcM_GetName(king) == fpcNm_E_RDB_e &&
+           reinterpret_cast<e_rdb_class*>(king)->mDemoMode >= 10;
+}
 
 bool is_remote_link_actor(fopAc_ac_c* actor) {
     return actor != nullptr && fopAcM_GetName(actor) == fpcNm_REMOTE_LINK_e;
@@ -694,11 +704,25 @@ bool is_faron_warp_sequence_switch(int stage, int flag) {
     return flag == 72 || flag == 27 || flag == 64 || flag == 14 || flag == 15 || flag == 71;
 }
 
+bool in_stage(const char* wanted) {
+    const char* name = dComIfGp_getStartStageName();
+    return name != nullptr && std::strcmp(name, wanted) == 0;
+}
+
+bool is_private_switch_bit(int stage, int flag) {
+    // Which edge of the poison fog this player came in by, where they return to after falling.
+    return (stage == dStage_SaveTbl_FARON && flag >= 0x1E && flag <= 0x21) ||
+           // Argorok's and the twilit bloat's scenes turn these on and off for the player in them.
+           (stage == dStage_SaveTbl_LV7 && (flag == 0x10 || flag == 0x3F) && in_stage("D_MN07A")) ||
+           (stage == dStage_SaveTbl_LANAYRU && flag == 5 && in_stage("F_SP115") && fopAcM_SearchByName(fpcNm_E_YMB_e) != nullptr);
+}
+
 bool is_unsynced_switch_bit(int stage, int flag) {
     // Keep the post-Goats-2 Ranch exit trigger available for each player.
     return (stage == dStage_SaveTbl_ORDON && (flag == 0x68 || flag == 0x2F || flag == 0x16)) ||
            (stage == dStage_SaveTbl_PRISON && flag == 0x1F) ||
-           (stage == dStage_SaveTbl_LANAYRU && flag == 0x1E);
+           (stage == dStage_SaveTbl_LANAYRU && flag == 0x1E) ||
+           (sWorldSyncEnabled && is_private_switch_bit(stage, flag));
 }
 
 // F_SP121's two wagon-escort R_Gate actors use dungeon-switch bits 0x81
@@ -1071,8 +1095,15 @@ bool block_ooccoo_dungeon_actor(void* args) {
     return ooccoo::scene_dungeon(scene, false) < 0;
 }
 
+// In Lakebed Temple she stands at the entrance, which is not loaded for someone who arrives further in.
+bool lakebed_entrance_missing() {
+    if (!sWorldSyncEnabled || !in_stage("D_MN01")) return false;
+    auto* entrance = dComIfGp_roomControl_getStatusRoomDt(0);
+    return entrance == nullptr || entrance->getPlayer() == nullptr;
+}
+
 HookAction ooccoo_reunion_pre(ModContext*, void* args, void* result, void*) {
-    if (block_ooccoo_dungeon_actor(args)) {
+    if (block_ooccoo_dungeon_actor(args) || lakebed_entrance_missing()) {
         // Old saves may already have an erroneous cave OOCCOO_NOTE bit.
         // Returning false also prevents the caller entering a reunion demo.
         *static_cast<bool*>(result) = false;
@@ -1175,6 +1206,15 @@ bool opening_or_title_active() {
               dComIfGp_getStartStageLayer() == 10))) ||
            fpcM_SearchByName(fpcNm_OPENING_SCENE_e) != nullptr ||
            fpcM_SearchByName(fpcNm_TITLE_e) != nullptr;
+}
+
+// Two players reading the last two sky characters at once both get a partial book.
+bool sky_book_stuck() {
+    using Flags = dSv_event_flag_c;
+    if (dComIfGs_getItem(SLOT_22, true) != dItemNo_AIR_LETTER_e) return false;
+    for (const u16 flag : {Flags::F_0791, Flags::F_0792, Flags::F_0793, Flags::F_0794, Flags::F_0795, Flags::F_0812})
+        if (!dComIfGs_isEventBit(flag)) return false;
+    return true;
 }
 
 bool remote_link_gameplay_ready(bool manualTransitionActive) {
@@ -1638,6 +1678,9 @@ void stage_key_num_set_post(ModContext*, void* args, void*, void*) {
 }
 
 HookAction meter_move_key_pre(ModContext*, void*, void*, void*) {
+    if (!king_gives_key()) sKingKeyShared = false;
+    if (sKingKeyShared && dComIfGp_getItemKeyNumCount() > 0)
+        dComIfGp_setItemKeyNumCount(-1);
     PendingMeterKeyMutation pending;
     pending.publish = sActiveAdapter != nullptr && !sActiveAdapter->applying_remote() &&
                       dComIfGp_getItemKeyNumCount() != 0;
@@ -1658,9 +1701,11 @@ void meter_move_key_post(ModContext*, void*, void*, void*) {
         pending.stage != current_stage_table() || !valid_stage(pending.stage)) return;
     const int count = dComIfGs_getKeyNum();
     if (sActiveAdapter->randomizer_active() && count > pending.previous) return;
-    sActiveAdapter->publish_local({
+    nlohmann::json message = {
         {"type", "key_num"}, {"stage", pending.stage}, {"count", count},
-    });
+    };
+    if (count > pending.previous && king_gives_key()) message["king"] = true;
+    sActiveAdapter->publish_local(message);
 }
 
 HookAction meter_move_life_pre(ModContext*, void*, void*, void*) {
@@ -2372,6 +2417,7 @@ void GameAdapter::notify_local_item_grant(const ItemGiveInfo& info) {
     if (!syncFlagsEnabled_ || !transport_.status().welcomed || !randomizer_active()) return;
 
     std::string checkName = info.check_name != nullptr ? info.check_name : "";
+    if (sWorldSyncEnabled && ook_reward(checkName, info.item)) checkName = "Forest Temple Gale Boomerang";
     if (repeatable_pickup_check(checkName)) checkName.clear();
     if (local_only_randomizer_pickup(info.item, checkName)) return;
     // Ordinary currency pickups need only the wallet update. Named one-time
@@ -2824,6 +2870,7 @@ void GameAdapter::report_pvp_target_hit(fopAc_ac_c* remoteLinkActor,
                                         fopAc_ac_c* attackActor,
                                         dCcD_GObjInf* attackInfo) {
     if (remoteLinkActor == nullptr || attackActor == nullptr || attackInfo == nullptr) return;
+    if (sync::copied_arrow(attackActor)) return;
 
     daAlink_c* link = nullptr;
     fopAc_ac_c* sourceActor = nullptr;
@@ -2945,6 +2992,7 @@ void GameAdapter::clear_replaced_save_progression_state() {
     // or apply an old story mutation after the new file becomes active.
     observedMemoryItems_.clear();
     completedRandomizerChecks_.clear();
+    sKingKeyShared = false;
     deferredFaronInbound_.clear();
     deferredSwitches_.clear();
     pendingDarkClears_.fill(0);
@@ -3754,7 +3802,15 @@ void GameAdapter::update(bool syncFlagsEnabled, bool syncWorldEnabled, bool remo
         (void)local_wagon_escort_unfinished();
     }
     if (!status.welcomed) clear_local_audio_events();
+    if (sWorldSyncEnabled && !randomizerActive && engine_stage_ready() &&
+        remote_link_gameplay_ready(manualTransitionActive_ || ordonReloadTransitionActive_) && sky_book_stuck()) {
+        RemoteApplicationGuard applying(applyingRemote_);
+        execItemGet(dItemNo_ANCIENT_DOCUMENT2_e, 0, nullptr);
+        dComIfGs_onEventBit(dSv_event_flag_c::F_0796);
+        push_online_notification("Ancient Sky Book completed");
+    }
     set_bomb_sync_enabled(status.welcomed && syncWorldEnabled);
+    update_bombs();
     for (auto& [peerId, age] : peerProgressionAges_) {
         (void)peerId;
         if (age < std::numeric_limits<uint32_t>::max()) ++age;
@@ -4288,6 +4344,8 @@ bool GameAdapter::engine_stage_ready() const {
 }
 
 bool GameAdapter::allow_stage_unready(const RoutedMessage& message) const {
+    // Keys used while his scene still plays here must not be counted after the one it gives.
+    if (king_gives_key() && message.payload.value("type", std::string()) == "key_num") return true;
     return fpcM_SearchByName(fpcNm_TITLE_e) != nullptr &&
            message.payload.value("type", std::string()) == "save_snapshot" &&
            message.payload.value("manual_sync", false) &&
@@ -4584,6 +4642,11 @@ ApplyResult GameAdapter::consume_randomizer(const RoutedMessage& message) {
         if (!accept_ooccoo_state(message.payload["ooccoo_state"]))
             return ApplyResult::IgnoredByPolicy;
         apply_shared_ooccoo_local_form();
+    } else if (checkName == ITEM_CHECK_BULBLIN_KEY && king_gives_key()) {
+        if (itemToApply == dItemNo_SMALL_KEY_e) {
+            dComIfGs_setKeyNum(static_cast<u8>(std::min<int>(dComIfGs_getKeyNum() + 1, 99)));
+            sKingKeyShared = true;
+        }
     } else if (remote_pickup_requires_grant(itemToApply))
         execItemGet(itemToApply, 0, nullptr);
     else if (rupee_pickup_amount(itemToApply) != 0)
@@ -4767,23 +4830,7 @@ ApplyResult GameAdapter::consume_udp(const net::Event& event) {
         if (!event.ingress.welcomed || !event.ingress.settings.syncWorld) {
             return ApplyResult::IgnoredByPolicy;
         }
-        const auto& packet = event.remoteObject;
-        dusk::multiplayer::RemoteBombObjectSnapshot object;
-        object.valid = true;
-        object.peerId = event.peerId;
-        object.objectKind = packet.objectKind;
-        object.objectId = packet.objectId;
-        object.sequence = packet.sequence;
-        object.stage.assign(packet.stageName,
-            std::find(packet.stageName, packet.stageName + sizeof(packet.stageName), '\0'));
-        object.room = packet.room;
-        object.x = packet.x; object.y = packet.y; object.z = packet.z;
-        object.angleY = packet.angleY;
-        object.kind = packet.kind;
-        object.exTime = packet.exTime;
-        object.active = (packet.flags & net::udp::ObjectActive) != 0;
-        object.exploding = (packet.flags & net::udp::ObjectExploding) != 0;
-        dusk::multiplayer::set_remote_bomb_object(object);
+        receive_bomb(event.peerId, event.remoteObject);
         return ApplyResult::Applied;
     }
     const std::string localSender = event.ingress.mode == net::Mode::DirectHost ?
@@ -5071,7 +5118,6 @@ void GameAdapter::peer_left(std::string_view peerId) {
     poseTiming_.erase(key);
     presentedPoses_.erase(key);
     dusk::multiplayer::destroy_remote_link_dummy(key);
-    dusk::multiplayer::erase_remote_actor_peer(key);
     emotes::forget(key);
     skins::forget(key);
     clear_remote_pose_history(key);
@@ -6092,6 +6138,7 @@ ApplyResult GameAdapter::consume_progression(const RoutedMessage& routed) {
             return ApplyResult::IgnoredByPolicy;
         }
         dComIfGs_setKeyNum(stage, static_cast<u8>(count));
+        if (sWorldSyncEnabled && message.value("king", false)) sKingKeyShared = true;
         return ApplyResult::Applied;
     }
     if (type == "light_drop_num") {

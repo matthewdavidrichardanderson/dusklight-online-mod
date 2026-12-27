@@ -28,6 +28,12 @@ inline int rupee_pickup_amount(int item) {
     return item >= 1 && item <= 7 ? amounts[item] : 0;
 }
 
+// Ook's reward has no saved flag, so it is named like an ordinary drop.
+inline bool ook_reward(std::string_view check, int item) {
+    return check == "freestanding:D_MN05B:255" && !local_only_randomizer_pickup(item, {}) &&
+           rupee_pickup_amount(item) == 0;
+}
+
 enum class WalletTotalAction { Reject, Coalesce, Apply };
 
 inline bool remote_pickup_requires_grant(int item) {

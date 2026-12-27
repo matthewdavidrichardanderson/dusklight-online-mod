@@ -251,6 +251,9 @@ struct PeerPoseSnapshot {
     int transformShapeX = 0;
     uint16_t equipItem = 0xFFFF;
     uint16_t presentedItem = 0xFFFF;
+    float presentedOffset[3] = {0.0f, 115.0f, 54.0f};
+    float presentedScale = 1.0f;
+    bool presentedPlaced = false;
     int swordVariant = 0;
     int shieldVariant = 0;
     int clothesVariant = 0;
@@ -393,8 +396,6 @@ void set_remote_bomb_actor_callback(RemoteBombActorCallback callback);
 void set_remote_actor_options(bool displayMidna, bool syncWorld,
                               bool remoteCollision, bool pvpEnabled,
                               bool semanticRenderingEnabled);
-void set_remote_bomb_object(const RemoteBombObjectSnapshot& object);
-void erase_remote_actor_peer(const std::string& peerId);
 void reset_remote_actor_bridge();
 bool pvp_enabled();
 bool display_remote_midna_enabled();

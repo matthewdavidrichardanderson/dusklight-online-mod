@@ -40,6 +40,7 @@ public:
     int Draw();
     int Delete();
 
+    void setRider(const std::string& i_peer) { mRiderPeer = i_peer; }
     void setRemotePose(const cXyz& i_pos, s16 i_angleY, s8 i_roomNo);
     void setRemoteActionState(int i_procId, int i_procVar0, int i_procVar1, int i_procVar2,
                               int i_procVar3, int i_procVar5, f32 i_underFrame,
@@ -116,7 +117,7 @@ public:
                                     f32 i_btkSwingFrame, f32 i_btkActionFrame,
                                     f32 i_btkFinishFrame, int i_contentKind,
                                     f32 i_contentFrame);
-    void setRemotePresentedItem(u16 i_itemNo);
+    void setRemotePresentedItem(u16 i_itemNo, bool i_placed, const f32* i_offset, f32 i_scale);
     void setRemotePresentationVisible(bool i_visible);
     bool isRemotePresentationVisible() const { return mRemotePresentationVisible; }
     void setRemoteTransformBridgeState(bool i_visible, bool i_senderWolf,
@@ -148,6 +149,7 @@ public:
                             const std::array<int16_t, 3>& i_fishingArm2Angle);
     void applyRemoteBodyMatrixInterpolationForPresentation();
     bool getNameLabelPosition(cXyz* o_pos) const;
+    J3DModel* getPresentedBody() const { return mHasRemotePose && mRemotePresentationVisible ? mpBodyModel : NULL; }
     void playRemoteSound(const dusk::multiplayer::RemoteAudioEvent& i_event);
     void syncRemoteActiveSounds(const std::vector<dusk::multiplayer::RemoteAudioEvent>& i_events);
     int headModelCallBack(int i_jointNo);
@@ -322,6 +324,9 @@ private:
     void stopRemoteLanternFlame(bool i_release);
     void updateRemoteBottleVisual(bool i_presentation);
     void setupPresentedItemModel();
+    void releasePresentedItem();
+    void stepPresentedItem();
+    void drawPresentedItem();
     void updateRemotePresentedItemVisual(bool i_presentation);
     void captureRemoteModelMatrixSnapshot(
         J3DModel* i_model, const dusk::multiplayer::RemoteModelMatrixSnapshot& i_source,
@@ -337,6 +342,7 @@ private:
     f32 getRemoteMatrixInterpolationStep() const;
     void applyInterpolatedRemoteBodyMatrices();
     void setBaseMtx();
+    void applyBoarSeat();
     void calcModels();
     void drawModel(J3DModel* i_model);
     void applyRemoteTransformMaterialColor(bool i_active);
@@ -434,6 +440,17 @@ private:
     /* 0x960 */ J3DModel* mpItemActorModel;
     /* 0x964 */ J3DModel* mpRideActorModel;
     J3DModel* mpPresentedItemModel;
+    JKRExpHeap* mpItemHeap = NULL;
+    mDoExt_btkAnm* mpPresentedBtk = NULL;
+    mDoExt_bckAnm* mpPresentedBck = NULL;
+    mDoExt_brkAnm* mpPresentedBrk = NULL;
+    mDoExt_btpAnm* mpPresentedBtp = NULL;
+    int mPresentedIdle = 0;
+    bool mPresentedPlaced = false;
+    cXyz mPresentedOffset;
+    cXyz mPresentedPos;
+    f32 mPresentedScale = 1.0f;
+    u32 mPresentedEmitters[2] = {};
     J3DModel* mpTransformBridgeModel;
     J3DModel* mpTransformEffectModel;
     mDoExt_bckAnm* mpSpinnerBck;
@@ -563,6 +580,9 @@ private:
     cXyz mPrevRemoteBodyRoot;
     bool mRemoteBodyRootValid;
     cXyz mRemoteBodyRoot;
+    std::string mRiderPeer;
+    bool mSeated = false;
+    Mtx mSeatBase;
     std::array<int16_t, 6> mRemoteLegIkAngles;
     std::array<int16_t, 6> mRemoteArmIkAngles;
     std::array<int16_t, 6> mRemoteArmRotA;

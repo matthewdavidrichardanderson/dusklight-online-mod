@@ -1,5 +1,6 @@
 #include "dusklight_online/game/appearance.hpp"
 #include "dusklight_online/online_app.hpp"
+#include "dusklight_online/sync/unstick.hpp"
 #include "dusklight_online/logging.hpp"
 
 #include "dusk/multiplayer/invite_code.hpp"
@@ -12,6 +13,7 @@
 #include "dusklight_online/game/voice_chat.hpp"
 #include "dusklight_online/net/sdk_room_channel.hpp"
 
+#include <mods/svc/resource.h>
 #include <mods/service.hpp>
 #include <mods/svc/config.h>
 #include <mods/svc/host.h>
@@ -619,6 +621,8 @@ ModResult OnlineApp::initialize(ModError* error) {
                           "config.json";
         masterVolumeGain_ = master_volume_to_linear(60.0f);
     }
+    actors_ = std::make_unique<sync::ActorSync>();
+    if (!actors_->initialize()) actors_.reset();
     if (register_config(error) != MOD_OK) {
         return MOD_ERROR;
     }
@@ -837,6 +841,9 @@ void OnlineApp::update() {
             wasRelayOwner_ = isOwner;
         }
         switch (event.kind) {
+        case net::EventKind::UdpActorState:
+            if (actors_ != nullptr && transport_.status().settings.syncWorld) actors_->receive(event.peerId, event.actorState);
+            break;
         case net::EventKind::UdpVoice:
             if (kVoiceRuntimeAvailable && voice_ != nullptr &&
                 transport_.status().voiceSettingsReady &&
@@ -989,6 +996,14 @@ void OnlineApp::update() {
             (void)transport_.send_voice(frame.sequence, voicePosition, frame.bytes);
         }
     }
+    if (actors_ != nullptr)
+        actors_->end_frame(transport_.local_peer_id(),
+            transport_.status().welcomed && transport_.status().settings.syncWorld ?
+                transport_.peer_ids() : std::vector<std::string>{},
+            net::effective_sync_bosses(transport_.status().settings),
+            game_ != nullptr ? game_->next_pose_sequence() : 0,
+            [this](const std::string& peer, std::span<const uint8_t> bytes) {
+                return transport_.send_actor_state(peer, bytes); });
     const net::Status currentStatus = transport_.status();
     // A direct host owns a lobby before any guests arrive. Joiners must
     // receive welcome; a connected socket alone is not lobby membership.
@@ -1011,9 +1026,7 @@ void OnlineApp::update() {
     if (game_ != nullptr) {
         const bool remoteModelEnabled = currentStatus.enabled ? currentStatus.settings.dummyModel :
             bool_value(config_.dummyModel, true);
-        // World synchronization remains protocol-compatible but is intentionally
-        // dormant until it is complete enough to expose as a supported feature.
-        constexpr bool syncWorldEnabled = false;
+        const bool syncWorldEnabled = currentStatus.enabled && currentStatus.settings.syncWorld;
         const bool remoteCollisionEnabled = currentStatus.enabled ?
             net::effective_remote_collision(currentStatus.settings) :
             bool_value(config_.dummyModel, true) &&
@@ -1031,6 +1044,8 @@ void OnlineApp::update() {
                       remoteCollisionEnabled, pvpEnabled,
                       bool_value(config_.playerList, false));
         const bool waiting = game_->manual_sync_waiting();
+        const bool ready = syncWorldEnabled && currentStatus.welcomed && !waiting && game_->stage_ready();
+        sync::update_unstick(ready, ready && game_->randomizer_active());
         if (manualSyncWasWaiting_ && !waiting && game_->manual_sync_failed()) {
             if (game_->manual_sync_timed_out()) {
                 game::push_online_notification(
@@ -1065,6 +1080,7 @@ void OnlineApp::update() {
 
 void OnlineApp::shutdown() {
     game::cancel_voice_mute_hotkey_capture();
+    actors_.reset();
     if (voice_ != nullptr) voice_->stop();
     transport_.disconnect();
     game::appearance::set_lobby_active(false);
@@ -1199,6 +1215,8 @@ ModResult OnlineApp::register_config(ModError* error) {
         BoolVar{"remote-model", true, &config_.dummyModel},
         BoolVar{"name-labels", true, &config_.nameLabels},
         BoolVar{"sync-flags", true, &config_.syncFlags},
+        BoolVar{"sync-world", false, &config_.syncWorld},
+        BoolVar{"sync-bosses", false, &config_.syncBosses},
         BoolVar{"sync-prompts", false, &config_.syncPrompts},
         BoolVar{"save-recovery", true, &config_.saveRecovery},
         BoolVar{"display-midna", true, &config_.displayMidna},
@@ -1270,7 +1288,8 @@ net::RoomSettings OnlineApp::configured_settings() const {
     settings.dummyModel = bool_value(config_.dummyModel, true);
     settings.syncFlags = bool_value(config_.syncFlags, true);
     settings.saveRecovery = bool_value(config_.saveRecovery, true);
-    settings.syncWorld = false;
+    settings.syncWorld = bool_value(config_.syncWorld, false);
+    settings.syncBosses = bool_value(config_.syncBosses, false) && settings.syncWorld;
     settings.remoteCollision = bool_value(config_.remoteCollision, true);
     settings.pvp = bool_value(config_.pvp, true) && settings.remoteCollision;
     settings.voiceProximity = bool_value(config_.voiceProximity, true);
@@ -2051,6 +2070,14 @@ ModResult OnlineApp::build_settings_tab(ModContext*, UiWindowHandle, UiElementHa
         left, "Sync flags", &OnlineApp::sync_flags_get, &OnlineApp::sync_flags_set,
         &OnlineApp::room_setting_locked, &app,
         "<p>Share supported story, item and progression state with the lobby.</p>");
+    add_session_toggle(
+        left, "Sync World", &OnlineApp::sync_world_get, &OnlineApp::sync_world_set,
+        &OnlineApp::room_setting_locked, &app,
+        "<p>Fight the same enemies as the rest of the lobby.</p>");
+    add_session_toggle(
+        left, "Sync Bosses", &OnlineApp::sync_bosses_get, &OnlineApp::sync_bosses_set,
+        &OnlineApp::sync_bosses_setting_locked, &app,
+        "<p>Fight King Bulblin and the bosses and minibosses in dungeons together with the rest of the lobby. Sync World must also be enabled.</p>");
     add_session_toggle(
         left, "Savewarp protection", &OnlineApp::save_recovery_get,
         &OnlineApp::save_recovery_set, &OnlineApp::room_setting_locked, &app,
@@ -3030,6 +3057,12 @@ bool OnlineApp::pvp_setting_locked(ModContext*, void* data) {
     return roomLocked || !collisionEnabled;
 }
 
+bool OnlineApp::sync_bosses_setting_locked(ModContext*, void* data) {
+    auto& app = *static_cast<OnlineApp*>(data);
+    return room_settings_locked(app.transport_.status(), app.relayHostIntent_) ||
+        !app.displayed_settings().syncWorld;
+}
+
 void OnlineApp::dummy_model_get(ModContext*, void* data, UiControlValue* value) {
     value->bool_value = static_cast<OnlineApp*>(data)->displayed_settings().dummyModel;
 }
@@ -3044,8 +3077,47 @@ void OnlineApp::dummy_model_set(ModContext*, void* data, const UiControlValue* v
          (net::is_room_mode(status.mode) && status.isOwner))) {
         net::RoomSettings settings = status.settings;
         settings.dummyModel = value->bool_value;
-        settings.syncWorld = false;
         app.transport_.publish_room_settings(settings);
+    }
+}
+
+void OnlineApp::sync_world_get(ModContext*, void* data, UiControlValue* value) {
+    value->bool_value = static_cast<OnlineApp*>(data)->displayed_settings().syncWorld;
+}
+
+void OnlineApp::sync_world_set(ModContext*, void* data, const UiControlValue* value) {
+    auto& app = *static_cast<OnlineApp*>(data);
+    const net::Status status = app.transport_.status();
+    if (room_settings_locked(status, app.relayHostIntent_)) return;
+    svc_config->set_bool(mod_ctx, app.config_.syncWorld, value->bool_value);
+    if (!value->bool_value) svc_config->set_bool(mod_ctx, app.config_.syncBosses, false);
+    if (status.enabled &&
+        (status.mode == net::Mode::DirectHost ||
+         (net::is_room_mode(status.mode) && status.isOwner))) {
+        net::RoomSettings settings = status.settings;
+        settings.syncWorld = value->bool_value;
+        if (!settings.syncWorld) {
+            settings.syncBosses = false;
+            app.transport_.publish_sync_bosses(false);
+        }
+        app.transport_.publish_room_settings(settings);
+    }
+}
+
+void OnlineApp::sync_bosses_get(ModContext*, void* data, UiControlValue* value) {
+    value->bool_value = net::effective_sync_bosses(
+        static_cast<OnlineApp*>(data)->displayed_settings());
+}
+
+void OnlineApp::sync_bosses_set(ModContext*, void* data, const UiControlValue* value) {
+    auto& app = *static_cast<OnlineApp*>(data);
+    const net::Status status = app.transport_.status();
+    if (sync_bosses_setting_locked(mod_ctx, data)) return;
+    svc_config->set_bool(mod_ctx, app.config_.syncBosses, value->bool_value);
+    if (status.enabled &&
+        (status.mode == net::Mode::DirectHost ||
+         (net::is_room_mode(status.mode) && status.isOwner))) {
+        app.transport_.publish_sync_bosses(value->bool_value);
     }
 }
 
@@ -3063,7 +3135,6 @@ void OnlineApp::sync_flags_set(ModContext*, void* data, const UiControlValue* va
          (net::is_room_mode(status.mode) && status.isOwner))) {
         net::RoomSettings settings = status.settings;
         settings.syncFlags = value->bool_value;
-        settings.syncWorld = false;
         app.transport_.publish_room_settings(settings);
     }
 }
@@ -3100,7 +3171,6 @@ void OnlineApp::remote_collision_set(ModContext*, void* data, const UiControlVal
         net::RoomSettings settings = status.settings;
         settings.remoteCollision = value->bool_value;
         if (!settings.remoteCollision) settings.pvp = false;
-        settings.syncWorld = false;
         app.transport_.publish_room_settings(settings);
     }
 }
@@ -3120,7 +3190,6 @@ void OnlineApp::pvp_set(ModContext*, void* data, const UiControlValue* value) {
          (net::is_room_mode(status.mode) && status.isOwner))) {
         net::RoomSettings settings = status.settings;
         settings.pvp = value->bool_value && settings.remoteCollision;
-        settings.syncWorld = false;
         app.transport_.publish_room_settings(settings);
     }
 }

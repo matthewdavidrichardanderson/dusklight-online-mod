@@ -476,6 +476,16 @@ bool build_local_pose(uint32_t sequence, bool manualSyncReady,
         bottleVisualValid && link->checkOilBottleItemNotGet(link->mEquipItem);
     u16 presentedItem = dItemNo_NONE_e;
     fopAc_ac_c* presentedActor = humanParts ? link->field_0x280c.getActor() : nullptr;
+    fopAc_ac_c* shownActor = link->field_0x280c.getActor();
+    if (shownActor == nullptr && (link->mProcID == daAlink_c::PROC_GET_ITEM || dComIfGp_event_runCheck())) {
+        fopAcM_SearchByName(fpcNm_Demo_Item_e, &shownActor);
+    }
+    daItemBase_c* shownItem = nullptr;
+    if (shownActor != nullptr && (fopAcM_GetName(shownActor) == fpcNm_ITEM_e ||
+                                  fopAcM_GetName(shownActor) == fpcNm_Demo_Item_e)) {
+        shownItem = static_cast<daItemBase_c*>(shownActor);
+        if (!shownItem->chkDraw() || shownItem->mpModel == nullptr) shownItem = nullptr;
+    }
     if (presentedActor != nullptr &&
         (fopAcM_GetName(presentedActor) == fpcNm_ITEM_e ||
          fopAcM_GetName(presentedActor) == fpcNm_Demo_Item_e)) {
@@ -973,6 +983,12 @@ bool build_local_pose(uint32_t sequence, bool manualSyncReady,
     }
     if (semanticGameplay && presentedItem != dItemNo_NONE_e) {
         state["presented_item"] = int(presentedItem);
+    }
+    if (semanticGameplay && shownItem != nullptr) {
+        const cXyz away = shownItem->current.pos - link->current.pos;
+        const f32 s = cM_ssin(link->shape_angle.y), c = cM_scos(link->shape_angle.y);
+        state["shown_item"] = {int(shownItem->getDisplayItemNo()), away.x * c - away.z * s, away.y,
+                               away.x * s + away.z * c, shownItem->scale.x};
     }
     // Match setCutTurnEffect's start frame and variant on the owning player.
     if (semanticGameplay && !wolf) {

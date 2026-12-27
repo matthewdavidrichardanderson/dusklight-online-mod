@@ -162,16 +162,16 @@ endfunction()
 
 dusklight_remote_link_require_sha256(
     "src/d/actor/d_a_remote_link.cpp"
-    "5aa0588f40d17ebab0ae55cd79ba636ec94aee175054c358c66e18e57630029f")
+    "ec020f1adb4d1d0803cf50a4a324b34bb5ceb23c8d29f87ac637f9d94fcbc2c6")
 dusklight_remote_link_require_sha256(
     "include/d/actor/d_a_remote_link.h"
-    "3ac989af91d276d7c399a640ce3985f594a4eea473f70062cef18d06725c02e0")
+    "63872608a28bd852c76cd6f408ea0ef04165da232aaccc32fc8d5e250e557120")
 dusklight_remote_link_require_sha256(
     "src/dusk/multiplayer/remote_link_dummy.cpp"
-    "ccb0c19874d0e43e15840f3712122d52835cce4dab5823d30f24b478a484770c")
+    "8a8923bb77de41a56eee2f706ef7cc9266de560984ed7d2b08b80ca6c699cc80")
 dusklight_remote_link_require_sha256(
     "include/dusk/multiplayer/remote_link_dummy.hpp"
-    "0B5041A924C629747CDE888F126850B83A30C496AD1DFD633C22B0032E6BE28E")
+    "81d9de50e0e35da8e7607845492d110f728d429a775f5569afe03fa4cc89b742")
 dusklight_remote_link_require_sha256(
     "res/AlegreyaSC-Bold.ttf"
     "F0EDAF1F289B7EB1B94BA9290146D57E5B413364BCF723CD0196779FAA557AFA")
@@ -440,6 +440,13 @@ set(ONLINE_CORE_SOURCES
 )
 
 set(ONLINE_GAME_SOURCES
+    src/sync/actor_schema.cpp
+    src/sync/actor_fields.cpp
+    src/sync/actor_functions.cpp
+    src/sync/actor_sync.cpp
+    src/sync/grass_sync.cpp
+    src/sync/effect_sync.cpp
+    src/sync/unstick.cpp
     src/game/chat_emoji.cpp
     src/game/chat_emoji_atlas.cpp
     src/game/voice_chat.cpp
@@ -491,6 +498,10 @@ target_include_directories(dusklight_online PRIVATE
     "${DUSKLIGHT_ONLINE_GENERATED_SOURCE_DIR}"
     "${DUSKLIGHT_DIR}/src"
 )
+if (NOT MSVC)
+    set_source_files_properties(src/sync/actor_fields.cpp src/sync/actor_functions.cpp
+        PROPERTIES COMPILE_OPTIONS "-fno-access-control")
+endif ()
 # Remote Link is supplied by this mod rather than mainline's profile table.
 # Keep it on a private s16 ID and substitute the profile only for process IDs
 # created by this mod. This avoids colliding with GAMEOVER or a future profile
@@ -906,4 +917,9 @@ if (DUSKLIGHT_ONLINE_BUILD_TESTS AND NOT CMAKE_CROSSCOMPILING)
             set_tests_properties(dusklight_online_delivery_${case} PROPERTIES TIMEOUT 100)
         endforeach ()
     endif ()
+endif ()
+
+option(DUSKLIGHT_ONLINE_SYNC_LOG "Log what world sync is doing" OFF)
+if (DUSKLIGHT_ONLINE_SYNC_LOG)
+    target_compile_definitions(dusklight_online PRIVATE DUSKLIGHT_ONLINE_SYNC_LOG=1)
 endif ()

@@ -369,6 +369,10 @@ struct Transport::Impl {
                 }
             }
             if (count >= maxPendingPosesPerPeer) events.erase(oldest);
+        } else if (event.kind == EventKind::UdpActorState) {
+            constexpr size_t maxPendingActorPackets = 1024;
+            if (static_cast<size_t>(std::ranges::count(events, EventKind::UdpActorState, &Event::kind)) >=
+                    maxPendingActorPackets || events.size() + 32 >= kMaxMaterializedEvents) return false;
         } else if (event.kind == EventKind::UdpAck) {
             for (auto it = events.rbegin(); it != events.rend(); ++it) {
                 if (it->kind == event.kind && it->peerId == event.peerId &&
@@ -895,6 +899,7 @@ struct Transport::Impl {
             {"sync_flags", status.settings.syncFlags},
             {"save_recovery", status.settings.saveRecovery},
             {"sync_world", status.settings.syncWorld},
+            {"sync_bosses", status.settings.syncBosses},
             {"remote_collision", status.settings.remoteCollision},
             {"pvp", status.settings.pvp && status.settings.remoteCollision},
             {"voice_proximity", status.settings.voiceProximity},
@@ -1567,6 +1572,23 @@ struct Transport::Impl {
                                                         decoded.type, decoded.sequence,
                                                         decoded.stressFlags));
             }
+        } else if (decoded.kind == udp::DecodeKind::ActorState) {
+            if (!status.welcomed) return;
+            if (decoded.recipientId != local_udp_sender_id()) {
+                if (status.mode != Mode::DirectHost) return;
+                const auto target = directPeers.find(decoded.recipientId);
+                if (target != directPeers.end() && target->second.welcomed &&
+                    !target->second.kickPending && target->second.udpAddressKnown)
+                    send_udp_datagram_now(target->second.udpAddress,
+                        udp::encode_actor_state(decoded.senderId, decoded.recipientId, decoded.actorState));
+                return;
+            }
+            Event event;
+            event.kind = EventKind::UdpActorState;
+            event.peerId = decoded.senderId;
+            event.udpType = decoded.type;
+            event.actorState = std::move(decoded.actorState);
+            (void)push_event(std::move(event));
         } else if (decoded.kind == udp::DecodeKind::Voice) {
             Event event;
             event.kind = EventKind::UdpVoice;
@@ -1790,7 +1812,7 @@ struct Transport::Impl {
         }
         // Direct guests cannot inject host-controlled voice settings into the
         // host's broadcast path.
-        if (type == "voice_settings") return;
+        if (type == "voice_settings" || type == "sync_bosses" || type == "sync_bosses_request") return;
         if (type == "save_recovery_setting" || type == "save_recovery_setting_request") return;
         // A rebroadcast would give a guest's command the host's identity on
         // other clients. Readiness replies are for the host alone.
@@ -1959,6 +1981,12 @@ struct Transport::Impl {
         if (!is_room_mode(status.mode) || !status.isOwner || !status.welcomed) return false;
         json message = {{"type", "save_recovery_setting"},
                         {"enabled", status.settings.saveRecovery}};
+        if (!target.empty()) message["target_client_id"] = target;
+        return send_mesh_message(message);
+    }
+    bool send_sync_bosses_to(const std::string& target = {}) {
+        if (!is_room_mode(status.mode) || !status.isOwner || !status.welcomed) return false;
+        json message = {{"type", "sync_bosses"}, {"enabled", status.settings.syncBosses}};
         if (!target.empty()) message["target_client_id"] = target;
         return send_mesh_message(message);
     }
@@ -2178,6 +2206,7 @@ struct Transport::Impl {
             status.isOwner = !status.clientId.empty() && status.clientId == status.ownerClientId;
             status.voiceSettingsReady = status.mode == Mode::DirectJoin || status.isOwner;
             status.saveRecoverySettingsReady = status.mode == Mode::DirectJoin || status.isOwner;
+            if (!status.isOwner) status.settings.syncBosses = false;
             status.semanticVisualsReady =
                 message.value("semantic_visuals_ready", false);
             status.snapshotDeltasReady =
@@ -2209,6 +2238,7 @@ struct Transport::Impl {
                 status.settings.syncFlags = message.value("sync_flags", status.settings.syncFlags);
                 status.settings.saveRecovery = message.value("save_recovery", status.settings.saveRecovery);
                 status.settings.syncWorld = message.value("sync_world", status.settings.syncWorld);
+                status.settings.syncBosses = message.value("sync_bosses", false);
                 status.settings.remoteCollision =
                     message.value("remote_collision", status.settings.remoteCollision);
                 status.settings.pvp = message.value("pvp", status.settings.pvp) &&
@@ -2262,6 +2292,12 @@ struct Transport::Impl {
             if (is_room_mode(status.mode) && !status.isOwner &&
                 meshLinks.contains(status.ownerClientId) &&
                 !send_mesh_message({{"type", "save_recovery_setting_request"},
+                                    {"target_client_id", status.ownerClientId}})) {
+                deliveryFailure = true;
+            }
+            if (is_room_mode(status.mode) && !status.isOwner &&
+                meshLinks.contains(status.ownerClientId) &&
+                !send_mesh_message({{"type", "sync_bosses_request"},
                                     {"target_client_id", status.ownerClientId}})) {
                 deliveryFailure = true;
             }
@@ -2391,6 +2427,7 @@ struct Transport::Impl {
                     status.settings.saveRecovery = preferredSaveRecovery;
                 status.saveRecoverySettingsReady = true;
                 if (!send_save_recovery_setting_to()) deliveryFailure = true;
+                if (!send_sync_bosses_to()) deliveryFailure = true;
             } else {
                 status.voiceSettingsReady = false;
                 status.saveRecoverySettingsReady = false;
@@ -2401,6 +2438,11 @@ struct Transport::Impl {
                 }
                 if (meshLinks.contains(status.ownerClientId) &&
                     !send_mesh_message({{"type", "save_recovery_setting_request"},
+                                        {"target_client_id", status.ownerClientId}})) {
+                    deliveryFailure = true;
+                }
+                if (meshLinks.contains(status.ownerClientId) &&
+                    !send_mesh_message({{"type", "sync_bosses_request"},
                                         {"target_client_id", status.ownerClientId}})) {
                     deliveryFailure = true;
                 }
@@ -2440,6 +2482,20 @@ struct Transport::Impl {
             if (enabled == message.end() || !enabled->is_boolean()) return;
             status.settings.saveRecovery = enabled->get<bool>();
             status.saveRecoverySettingsReady = true;
+            emit(EventKind::Message, source, {}, message);
+        } else if (type == "sync_bosses_request") {
+            const std::string source = message.value("client_id", "");
+            if (is_room_mode(status.mode) && status.isOwner &&
+                meshLinks.contains(source) && !send_sync_bosses_to(source)) {
+                deliveryFailure = true;
+            }
+        } else if (type == "sync_bosses") {
+            const std::string source = message.value("client_id", "");
+            if (is_room_mode(status.mode) && source != status.ownerClientId) return;
+            if (status.mode != Mode::DirectJoin && !is_room_mode(status.mode)) return;
+            const auto enabled = message.find("enabled");
+            if (enabled == message.end() || !enabled->is_boolean()) return;
+            status.settings.syncBosses = enabled->get<bool>();
             emit(EventKind::Message, source, {}, message);
         } else if (type == "room_settings") {
             status.ownerClientId = message.value("owner_client_id", status.ownerClientId);
@@ -3305,6 +3361,28 @@ bool Transport::send_remote_object(const udp::RemoteObjectPacket& object) {
                udp::encode_remote_object(impl_->local_udp_sender_id(), object));
 }
 
+std::vector<std::string> Transport::peer_ids() const {
+    std::vector<std::string> ids;
+    if (impl_->status.enabled && impl_->status.welcomed)
+        for (const auto& [id, name] : impl_->peerNames) ids.push_back(id);
+    return ids;
+}
+
+std::string Transport::local_peer_id() const { return impl_->local_udp_sender_id(); }
+
+bool Transport::send_actor_state(const std::string& peerId, std::span<const uint8_t> payload) {
+    if (!impl_->status.enabled || !impl_->status.welcomed || !impl_->peerNames.contains(peerId)) return false;
+    const auto datagram = udp::encode_actor_state(impl_->local_udp_sender_id(), peerId, payload);
+    if (datagram.bytes.empty()) return false;
+    if (impl_->meshEnabled) return impl_->connections.mesh_send(peerId, datagram.bytes);
+    if (impl_->status.mode == Mode::DirectHost) {
+        const auto peer = impl_->directPeers.find(peerId);
+        return peer != impl_->directPeers.end() && peer->second.welcomed && !peer->second.kickPending &&
+            peer->second.udpAddressKnown && impl_->send_udp_datagram_now(peer->second.udpAddress, datagram);
+    }
+    return impl_->udpRemoteAddressKnown && impl_->send_udp_datagram_now(impl_->udpRemoteAddress, datagram);
+}
+
 bool Transport::send_voice(uint32_t sequence, const udp::VoicePosition& position,
                            std::span<const uint8_t> opus) {
     if (!impl_->status.enabled || !impl_->status.welcomed ||
@@ -3452,6 +3530,18 @@ bool Transport::publish_save_recovery_setting(bool enabled) {
     if (impl_->status.mode == Mode::DirectHost)
         return send({{"type", "save_recovery_setting"}, {"enabled", enabled}});
     return impl_->send_save_recovery_setting_to();
+}
+
+bool Transport::publish_sync_bosses(bool enabled) {
+    if (!impl_->status.enabled ||
+        (impl_->status.mode != Mode::DirectHost &&
+         (!is_room_mode(impl_->status.mode) || !impl_->status.isOwner))) return false;
+    const bool changed = impl_->status.settings.syncBosses != enabled;
+    impl_->status.settings.syncBosses = enabled;
+    if (!changed) return true;
+    if (impl_->status.mode == Mode::DirectHost)
+        return send({{"type", "sync_bosses"}, {"enabled", enabled}});
+    return impl_->send_sync_bosses_to();
 }
 
 bool Transport::publish_visual_preferences(bool wantPuppet, bool wantMidna) {

@@ -91,6 +91,7 @@ public:
     void set_local_voice_chat(bool enabled);
     [[nodiscard]] std::optional<uint32_t> peer_latency_ms(std::string_view peerId) const;
     [[nodiscard]] std::optional<net::udp::VoicePosition> voice_position() const;
+    [[nodiscard]] uint32_t next_pose_sequence() const { return localPoseSequence_ + 1; }
     [[nodiscard]] float voice_gain(const net::udp::VoicePosition& position,
                                    int rangePercent) const;
     [[nodiscard]] float voice_pan(const net::udp::VoicePosition& position) const;

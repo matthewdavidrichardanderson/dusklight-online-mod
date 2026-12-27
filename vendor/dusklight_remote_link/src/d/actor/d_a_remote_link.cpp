@@ -15,6 +15,7 @@
 
 #include "d/actor/d_a_remote_link.h"
 #include "dusklight_online/game/remote_actor_bridge.hpp"
+#include "dusklight_online/sync/actor_sync.hpp"
 #include "dusklight_online/game/local_event_visibility.hpp"
 
 #include "JSystem/J3DGraphAnimator/J3DAnimation.h"
@@ -1496,7 +1497,8 @@ void* daRemoteLink_c::convertArchiveObjectRes(OwnedArchiveSlot& i_slot, s32 i_in
                nodeType == 'BRK ' || nodeType == 'BLK ' || nodeType == 'BVA ' ||
                nodeType == 'BXA ' ||
                (&i_slot == &mEquipmentArchives[l_eqArcAlink] && i_index == dRes_ID_ALINK_BCK_EF_SHIPPU_e &&
-                (nodeType == 'BCK ' || nodeType == 'BCKS')))
+                (nodeType == 'BCK ' || nodeType == 'BCKS')) ||
+               (&i_slot == &mPresentedItemArchive && nodeType == 'BCK '))
     {
         converted = J3DAnmLoaderDataBase::load(raw);
     }
@@ -2332,35 +2334,115 @@ void daRemoteLink_c::setupHeldItemModel() {
                  (void*)mpHookSubTipModel, (void*)mpArrowModel);
 }
 
-void daRemoteLink_c::setupPresentedItemModel() {
+void daRemoteLink_c::releasePresentedItem() {
     mpPresentedItemModel = NULL;
+    mpPresentedBtk = NULL;
+    mpPresentedBck = NULL;
+    mpPresentedBrk = NULL;
+    mpPresentedBtp = NULL;
     mLoadedPresentedItem = 0xFFFF;
     deleteArchiveSlot(mPresentedItemArchive);
-
-    if (mRemotePresentedItem == 0xFFFF || mRemotePresentedItem == dItemNo_NONE_e) return;
-    const char* arcName = dItem_data::getArcName(static_cast<u8>(mRemotePresentedItem));
-    const s16 bmdName = dItem_data::getBmdName(static_cast<u8>(mRemotePresentedItem));
-    if (arcName == NULL || arcName[0] == '\0' || bmdName < 0) {
-        DuskLog.warn("RemoteLink: presented item resource unavailable item={}",
-                     mRemotePresentedItem);
-        return;
+    if (mpItemHeap != NULL) {
+        mDoExt_destroyExpHeap(mpItemHeap);
+        mpItemHeap = NULL;
     }
+}
 
-    initArchiveSlot(mPresentedItemArchive, arcName);
-    J3DModelData* modelData = static_cast<J3DModelData*>(
-        getArchiveObjectRes(mPresentedItemArchive, bmdName));
-    const u32 modelFlags = dItem_data::chkFlag(static_cast<u8>(mRemotePresentedItem), 4) ?
-                               0 : 0x80000;
-    mpPresentedItemModel = initModel(modelData, modelFlags, 0);
-    if (mpPresentedItemModel == NULL) {
-        DuskLog.warn("RemoteLink: presented item model load failed item={} arc={} bmd={}",
-                     mRemotePresentedItem, arcName, bmdName);
-        return;
-    }
+void daRemoteLink_c::setupPresentedItemModel() {
+    const u8 item = static_cast<u8>(mRemotePresentedItem);
+    const char* arcName = dItem_data::getArcName(item);
+    const s16 bmdName = dItem_data::getBmdName(item);
     mLoadedPresentedItem = mRemotePresentedItem;
     mPresentedItemAngle = shape_angle.y;
-    DuskLog.info("RemoteLink: presented item loaded item={} arc={} bmd={}",
-                 mRemotePresentedItem, arcName, bmdName);
+    if (arcName == NULL || arcName[0] == '\0' || bmdName < 0) return;
+
+    setOriginalHeap(&mpItemHeap, 0x100000);
+    if (mpItemHeap == NULL) return;
+    JKRExpHeap* linkHeap = mpArcHeap;
+    mpArcHeap = mpItemHeap;
+    JKRHeap* previousHeap = mDoExt_setCurrentHeap(mpItemHeap);
+    initArchiveSlot(mPresentedItemArchive, arcName);
+    const auto resource = [&](s16 name) -> void* {
+        return name > 0 ? getArchiveObjectRes(mPresentedItemArchive, name) : NULL;
+    };
+    J3DModelData* data = static_cast<J3DModelData*>(getArchiveObjectRes(mPresentedItemArchive, bmdName));
+    if (data != NULL) {
+        J3DAnmTextureSRTKey* btk = static_cast<J3DAnmTextureSRTKey*>(resource(dItem_data::getBtkName(item)));
+        J3DAnmTransform* bck = static_cast<J3DAnmTransform*>(resource(dItem_data::getBckName(item)));
+        J3DAnmTevRegKey* brk = static_cast<J3DAnmTevRegKey*>(resource(dItem_data::getBrkName(item)));
+        J3DAnmTexPattern* btp = static_cast<J3DAnmTexPattern*>(resource(dItem_data::getBtpName(item)));
+        mpPresentedItemModel = initModel(data, dItem_data::chkFlag(item, 4) ? 0 : 0x80000,
+                                         (btk != NULL ? 0x200 : 0) | (btp != NULL ? 0x20000 : 0));
+        if (mpPresentedItemModel != NULL) {
+            const auto start = [&](auto*& out, auto* key, int play) {
+                using Anm = std::remove_pointer_t<std::remove_reference_t<decltype(out)>>;
+                if (key == NULL) return;
+                out = JKR_NEW Anm();
+                if (out != NULL && !out->init(data, key, play, J3DFrameCtrl::EMode_LOOP, 1.0f, 0, -1)) out = NULL;
+            };
+            start(mpPresentedBtk, btk, TRUE);
+            start(mpPresentedBrk, brk, dItem_data::getTevFrm(item) == -1);
+            start(mpPresentedBtp, btp, dItem_data::getBtpFrm(item) == -1);
+            if (bck != NULL) {
+                mpPresentedBck = JKR_NEW mDoExt_bckAnm();
+                if (mpPresentedBck != NULL &&
+                    !mpPresentedBck->init(bck, TRUE, J3DFrameCtrl::EMode_LOOP, 1.0f, 0, -1, false)) mpPresentedBck = NULL;
+            }
+        }
+    }
+    mDoExt_setCurrentHeap(previousHeap);
+    mpArcHeap = linkHeap;
+    if (mpPresentedItemModel == NULL) DuskLog.warn("RemoteLink: item model unavailable item={}", item);
+}
+
+// The last frames drawn may still use the old model, so it is kept briefly after it stops showing.
+void daRemoteLink_c::stepPresentedItem() {
+    if (mLoadedPresentedItem != 0xFFFF && mLoadedPresentedItem != mRemotePresentedItem) {
+        if (++mPresentedIdle > 8) { releasePresentedItem(); mPresentedIdle = 0; }
+        return;
+    }
+    mPresentedIdle = 0;
+    if (mRemotePresentedItem == 0xFFFF) return;
+    if (mLoadedPresentedItem == 0xFFFF) setupPresentedItemModel();
+    if (mpPresentedItemModel == NULL) return;
+    if (mpPresentedBtk != NULL) mpPresentedBtk->play();
+    if (mpPresentedBck != NULL) mpPresentedBck->play();
+    if (mpPresentedBrk != NULL && dItem_data::getTevFrm(static_cast<u8>(mLoadedPresentedItem)) == -1) mpPresentedBrk->play();
+    if (mpPresentedBtp != NULL && dItem_data::getBtpFrm(static_cast<u8>(mLoadedPresentedItem)) == -1) mpPresentedBtp->play();
+}
+
+void daRemoteLink_c::drawPresentedItem() {
+    if (mpPresentedItemModel == NULL || mLoadedPresentedItem != mRemotePresentedItem) return;
+    const u8 item = static_cast<u8>(mLoadedPresentedItem);
+    J3DModelData* data = mpPresentedItemModel->getModelData();
+    if (mpPresentedBrk != NULL) {
+        if (dItem_data::getTevFrm(item) != -1) mpPresentedBrk->entry(data, dItem_data::getTevFrm(item));
+        else mpPresentedBrk->entry(data);
+    }
+    if (mpPresentedBtp != NULL) {
+        if (dItem_data::getBtpFrm(item) != -1) mpPresentedBtp->entry(data, dItem_data::getBtpFrm(item));
+        else mpPresentedBtp->entry(data);
+    }
+    if (mpPresentedBtk != NULL) mpPresentedBtk->entry(data);
+    if (mpPresentedBck != NULL) mpPresentedBck->entry(data);
+    drawModel(mpPresentedItemModel);
+    u16 effects[2] = {};
+    cXyz scale(1.0f, 1.0f, 1.0f);
+    cXyz at = mPresentedPos;
+    if (item == dItemNo_UTAWA_HEART_e || item == dItemNo_KAKERA_HEART_e) {
+        effects[0] = 0x8DE;
+        effects[1] = 0x8DF;
+    } else if (item == dItemNo_ORANGE_RUPEE_e || item == dItemNo_SILVER_RUPEE_e) {
+        effects[0] = 0xC14;
+        scale.setall(0.55f);
+        at.y += 10.0f;
+    }
+    for (int i = 0; i < 2; ++i) {
+        if (effects[i] != 0) {
+            mPresentedEmitters[i] = dComIfGp_particle_set(mPresentedEmitters[i], effects[i], &at, &tevStr, NULL, &scale,
+                                                          0xFF, NULL, -1, NULL, NULL, NULL);
+        }
+    }
 }
 
 void daRemoteLink_c::setupFishingRodModels() {
@@ -2883,8 +2965,7 @@ bool daRemoteLink_c::configureBlendSlot(int i_slot, u16 i_bck, u16 i_arcNo,
     mBlendSlotBck[i_slot] = i_bck;
     mBlendSlotFrame[i_slot] = frame;
     mBlendSlotFrameValid[i_slot] = true;
-    const f32 targetRatio = std::clamp(i_ratio, 0.0f, 1.0f);
-    const f32 ratio = targetRatio;
+    const f32 ratio = i_ratio;
     mBlendSlotPresentedRatio[i_slot] = ratio;
     mBlendAnmPacks[i_slot].setAnmTransform(bck);
     mBlendAnmPacks[i_slot].setRatio(ratio);
@@ -3134,8 +3215,10 @@ int daRemoteLink_c::bodyModelCallBack(int i_jointNo) {
         mDoMtx_copy(mpBodyModel->getAnmMtx(4), J3DSys::mCurrentMtx);
     } else if (i_jointNo == 16 &&
                (mRemoteLowerJointX != 0 || mRemoteLowerJointZ != 0)) {
-        setRemoteMatrixWorldAxisRot(this, mpBodyModel->getAnmMtx(16), 0,
-                                    -mRemoteLowerJointZ, mRemoteLowerJointX);
+        mDoMtx_stack_c::copy(mpBodyModel->getAnmMtx(16));
+        mDoMtx_stack_c::ZrotM(mRemoteLowerJointX);
+        mDoMtx_stack_c::YrotM(-mRemoteLowerJointZ);
+        mDoMtx_copy(mDoMtx_stack_c::get(), mpBodyModel->getAnmMtx(16));
         mDoMtx_copy(mpBodyModel->getAnmMtx(16), J3DSys::mCurrentMtx);
     } else if (i_jointNo == 12 || i_jointNo == 13) {
         // Fishing is not a separate motion archive. The fishing-rod actor
@@ -3592,6 +3675,7 @@ cPhs_Step daRemoteLink_c::create() {
 
         setBaseMtx();
         calcModels();
+        updateRemotePresentedItemVisual(false);
         fopAcM_SetMtx(this, mpBodyModel->getBaseTRMtx());
         model = mpBodyModel;
         fopAcM_setCullSizeBox2(this, mpBodyModel->getModelData());
@@ -3606,9 +3690,42 @@ cPhs_Step daRemoteLink_c::create() {
     return step;
 }
 
+void daRemoteLink_c::applyBoarSeat() {
+    dusklight_online::sync::RiderPose seat;
+    mSeated = dusklight_online::sync::rider_seat(mRiderPeer, seat);
+    if (!mSeated) return;
+    std::memcpy(mSeatBase, seat.base, sizeof(mSeatBase));
+    current.pos.set(seat.position[0], seat.position[1], seat.position[2]);
+    shape_angle.set(seat.angle[0], seat.angle[1], seat.angle[2]);
+    current.angle.y = shape_angle.y;
+    if (mRemoteBodyRootValid) {
+        const cXyz root(seat.root[0], seat.root[1], seat.root[2]);
+        mDoMtx_multVec(mSeatBase, &root, &mRemoteBodyRoot);
+    }
+    const u16 clips[6] = {mRemoteUnderBck0, mRemoteUnderBck1, mRemoteUnderBck2,
+                          mRemoteUpperBck0, mRemoteUpperBck1, mRemoteUpperBck2};
+    f32* const frames[6] = {&mRemoteUnderFrame0, &mRemoteUnderFrame1, &mRemoteUnderFrame2,
+                            &mRemoteUpperFrame0, &mRemoteUpperFrame1, &mRemoteUpperFrame2};
+    for (int i = 0; i < 6; ++i) {
+        if (clips[i] == seat.clips[i]) *frames[i] = seat.frames[i];
+        else if (i >= 3 && clips[i] == seat.clips[i - 3]) *frames[i] = seat.frames[i - 3];
+    }
+    mRemoteBodyAngleX = seat.joints[0];
+    mRemoteBodyAngleY = seat.joints[1];
+    mRemoteBodyAngleZ = seat.joints[2];
+    mRemoteLowerJointX = seat.joints[3];
+    mRemoteLowerJointZ = seat.joints[4];
+    mRemoteRootJointX = seat.joints[5];
+    mRemoteRootJointZ = seat.joints[6];
+}
+
 void daRemoteLink_c::setBaseMtx() {
-    mDoMtx_stack_c::transS(current.pos);
-    mDoMtx_stack_c::ZXYrotM(shape_angle);
+    if (mSeated) {
+        mDoMtx_stack_c::copy(mSeatBase);
+    } else {
+        mDoMtx_stack_c::transS(current.pos);
+        mDoMtx_stack_c::ZXYrotM(shape_angle);
+    }
     mpBodyModel->setBaseScale(scale);
     mpBodyModel->setBaseTRMtx(mDoMtx_stack_c::get());
 }
@@ -4028,6 +4145,9 @@ void daRemoteLink_c::alignSemanticBodyRootForPresentation() {
     for (u16 i = 0; i < data->getWEvlpMtxNum(); ++i) {
         alignReplacement(mpBodyModel->getWeightAnmMtx(i));
     }
+    if (!mRiderPeer.empty()) {
+        dusklight_online::sync::present_carried(mRiderPeer, {delta.x, delta.y, delta.z});
+    }
 }
 
 void daRemoteLink_c::updateRemoteSpinnerVisual(bool i_presentation) {
@@ -4184,7 +4304,6 @@ void daRemoteLink_c::calcModels() {
     }
 
     applyHumanEquipmentMatrices(false);
-    updateRemotePresentedItemVisual(false);
 
     if (mpHeldItemModel != NULL) {
         if (mRemoteIronBallVisualValid) updateRemoteIronBallVisual(false);
@@ -4327,8 +4446,10 @@ int daRemoteLink_c::Execute() {
     }
 
     if (!mHasRemoteMatrices) {
+        applyBoarSeat();
         setBaseMtx();
         calcModels();
+        updateRemotePresentedItemVisual(false);
     } else {
         updateRemoteTransformEffectModel(false);
     }
@@ -6412,27 +6533,17 @@ void daRemoteLink_c::updateRemoteSimpleHeldItemVisual(bool i_presentation) {
     mHeldItemMatrixValid = true;
 }
 
-void daRemoteLink_c::setRemotePresentedItem(u16 i_itemNo) {
-    const bool supported =
-        i_itemNo == dItemNo_LETTER_e || i_itemNo == dItemNo_BILL_e ||
-        i_itemNo == dItemNo_IRIAS_PENDANT_e ||
-        i_itemNo == dItemNo_RAFRELS_MEMO_e ||
-        i_itemNo == dItemNo_ANCIENT_DOCUMENT_e ||
-        i_itemNo == dItemNo_ANCIENT_DOCUMENT2_e;
-    const u16 next = supported ? i_itemNo : 0xFFFF;
-    if (mRemotePresentedItem == next) return;
-    mRemotePresentedItem = next;
-    if (next == 0xFFFF) return;
-    if (mLoadedPresentedItem == next && mpPresentedItemModel != NULL) {
-        mPresentedItemAngle = shape_angle.y;
-        return;
-    }
-    setupPresentedItemModel();
+void daRemoteLink_c::setRemotePresentedItem(u16 i_itemNo, bool i_placed, const f32* i_offset, f32 i_scale) {
+    mRemotePresentedItem = i_itemNo < dItemNo_NONE_e ? i_itemNo : 0xFFFF;
+    mPresentedPlaced = i_placed;
+    mPresentedOffset.set(i_offset[0], i_offset[1], i_offset[2]);
+    mPresentedScale = i_scale;
 }
 
 void daRemoteLink_c::updateRemotePresentedItemVisual(bool i_presentation) {
-    if (mpPresentedItemModel == NULL || mRemotePresentedItem == 0xFFFF ||
-        mVisualState.form == FORM_WOLF) return;
+    if (!i_presentation) stepPresentedItem();
+    if (mpPresentedItemModel == NULL || mLoadedPresentedItem != mRemotePresentedItem ||
+        (mVisualState.form == FORM_WOLF && !mPresentedPlaced)) return;
 
     cXyz anchor = current.pos;
     s16 yaw = shape_angle.y;
@@ -6449,15 +6560,20 @@ void daRemoteLink_c::updateRemotePresentedItemVisual(bool i_presentation) {
     // Link's animated left-foot height, then use l_player_offset (0, 115, 54).
     // The earlier 90-unit offset is only an intermediate flag-table value;
     // daDitem_c overwrites it for human Link before positioning the item.
-    if (mpBodyModel != NULL && mpBodyModel->getModelData() != NULL &&
-        mpBodyModel->getModelData()->getJointNum() > 0x15)
+    cXyz offset(0.0f, 115.0f, 54.0f);
+    if (mPresentedPlaced) {
+        offset = mPresentedOffset;
+    } else if (mpBodyModel != NULL && mpBodyModel->getModelData() != NULL &&
+               mpBodyModel->getModelData()->getJointNum() > 0x15)
     {
         anchor.y = mpBodyModel->getAnmMtx(0x15)[1][3];
     }
 
-    mDoMtx_stack_c::transS(anchor.x, anchor.y + 115.0f, anchor.z);
+    mDoMtx_stack_c::transS(anchor.x, anchor.y + offset.y, anchor.z);
     mDoMtx_stack_c::YrotM(yaw);
-    mDoMtx_stack_c::transM(0.0f, 0.0f, 54.0f);
+    mDoMtx_stack_c::transM(offset.x, 0.0f, offset.z);
+    mDoMtx_multVecZero(mDoMtx_stack_c::get(), &mPresentedPos);
+    mpPresentedItemModel->setBaseScale(cXyz(mPresentedScale, mPresentedScale, mPresentedScale));
     mDoMtx_stack_c::YrotM(static_cast<s16>(mPresentedItemAngle - yaw));
     mpPresentedItemModel->setBaseTRMtx(mDoMtx_stack_c::get());
     mpPresentedItemModel->calc();
@@ -8176,9 +8292,7 @@ int daRemoteLink_c::Draw() {
     if (mHeldItemMatrixValid) {
         drawModel(mpHeldItemModel);
     }
-    if (mpPresentedItemModel != NULL && mRemotePresentedItem != 0xFFFF) {
-        drawModel(mpPresentedItemModel);
-    }
+    drawPresentedItem();
     if (mRemoteFishingRodVisualValid) {
         for (J3DModel* model : mpFishingRodModels) drawModel(model);
         if (mRemoteFishingRodLineInitialized && mRemoteFishingRodLineValid) {
@@ -8320,7 +8434,7 @@ int daRemoteLink_c::Delete() {
     for (u32 i = 0; i < ARRAY_SIZE(mEquipmentArchives); ++i) {
         deleteArchiveSlot(mEquipmentArchives[i]);
     }
-    deleteArchiveSlot(mPresentedItemArchive);
+    releasePresentedItem();
     if (mpOwnedArchive != NULL) {
         JKR_DELETE(mpOwnedArchive);
         mpOwnedArchive = NULL;

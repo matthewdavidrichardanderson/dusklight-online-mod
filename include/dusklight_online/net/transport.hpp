@@ -39,6 +39,7 @@ struct RoomSettings {
     bool syncFlags = true;
     bool saveRecovery = true;
     bool syncWorld = false;
+    bool syncBosses = false;
     bool remoteCollision = true;
     bool pvp = true;
     bool voiceProximity = true;
@@ -51,6 +52,10 @@ struct RoomSettings {
 
 [[nodiscard]] inline bool effective_pvp(const RoomSettings& settings) {
     return effective_remote_collision(settings) && settings.pvp;
+}
+
+[[nodiscard]] inline bool effective_sync_bosses(const RoomSettings& settings) {
+    return settings.syncWorld && settings.syncBosses;
 }
 
 struct DirectHostConfig {
@@ -138,6 +143,7 @@ enum class EventKind : uint8_t {
     UdpMessage,
     UdpRemoteObject,
     UdpVoice,
+    UdpActorState,
     UdpAck,
     Error,
     RouteChanged,
@@ -165,6 +171,7 @@ struct Event {
     udp::RemoteObjectPacket remoteObject;
     std::vector<uint8_t> voice;
     udp::VoicePosition voicePosition;
+    std::vector<uint8_t> actorState;
     EventContext ingress;
 };
 
@@ -252,6 +259,9 @@ public:
     bool send_visual(const nlohmann::json& message,
                      udp::PacketType type = udp::PacketType::PoseMsgpack);
     bool send_remote_object(const udp::RemoteObjectPacket& object);
+    [[nodiscard]] std::vector<std::string> peer_ids() const;
+    [[nodiscard]] std::string local_peer_id() const;
+    bool send_actor_state(const std::string& peerId, std::span<const uint8_t> payload);
     bool send_voice(uint32_t sequence, const udp::VoicePosition& position,
                     std::span<const uint8_t> opus);
     void disconnect();
@@ -282,6 +292,7 @@ public:
     bool publish_voice_settings(bool proximity, int rangePercent);
     // Sent over the reliable peer path so room services never handle this option.
     bool publish_save_recovery_setting(bool enabled);
+    bool publish_sync_bosses(bool enabled);
     bool publish_visual_preferences(bool wantPuppet, bool wantMidna);
     bool has_midna_receivers() const;
     // Removes one guest from the lobby. Direct hosts enforce this locally;

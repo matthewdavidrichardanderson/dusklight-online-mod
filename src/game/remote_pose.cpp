@@ -962,6 +962,23 @@ bool decode_peer_pose(const json& message, const std::string& peerId,
             return false;
         }
         pose.presentedItem = static_cast<uint16_t>(presentedItem);
+        if (const auto shown = state.find("shown_item"); shown != state.end()) {
+            if (!shown->is_array() || shown->size() != 5 ||
+                !std::ranges::all_of(*shown, [](const auto& v) { return v.is_number(); })) {
+                error = "pose contains invalid shown item";
+                return false;
+            }
+            const int item = (*shown)[0].template get<int>();
+            float value[4];
+            for (int i = 0; i < 4; ++i) value[i] = (*shown)[i + 1].template get<float>();
+            if (item >= 0 && item < 0xFF &&
+                std::ranges::all_of(value, [](float v) { return std::isfinite(v) && std::fabs(v) < 2000.0f; })) {
+                pose.presentedItem = static_cast<uint16_t>(item);
+                for (int i = 0; i < 3; ++i) pose.presentedOffset[i] = value[i];
+                pose.presentedScale = std::clamp(value[3], 0.0f, 4.0f);
+                pose.presentedPlaced = true;
+            }
+        }
         pose.swordVariant = state.value("sword_variant", 0);
         pose.shieldVariant = state.value("shield_variant", 0);
         pose.clothesVariant = state.value("clothes_variant", 0);

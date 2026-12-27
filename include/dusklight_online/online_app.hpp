@@ -1,6 +1,7 @@
 #pragma once
 
 #include "dusklight_online/net/transport.hpp"
+#include "dusklight_online/sync/actor_sync.hpp"
 #include "dusklight_online/game/speedrun_bridge.hpp"
 
 #include <array>
@@ -58,6 +59,8 @@ private:
         ConfigVarHandle dummyModel = 0;
         ConfigVarHandle nameLabels = 0;
         ConfigVarHandle syncFlags = 0;
+        ConfigVarHandle syncWorld = 0;
+        ConfigVarHandle syncBosses = 0;
         ConfigVarHandle syncPrompts = 0;
         ConfigVarHandle saveRecovery = 0;
         ConfigVarHandle displayMidna = 0;
@@ -76,6 +79,7 @@ private:
     } config_;
 
     net::Transport transport_;
+    std::unique_ptr<sync::ActorSync> actors_;
     std::unique_ptr<game::GameAdapter> game_;
     std::unique_ptr<game::ProtocolRouter> router_;
     std::unique_ptr<game::VoiceChat> voice_;
@@ -292,8 +296,13 @@ public:
     static bool room_setting_locked(ModContext*, void*);
     static bool remote_collision_setting_locked(ModContext*, void*);
     static bool pvp_setting_locked(ModContext*, void*);
+    static bool sync_bosses_setting_locked(ModContext*, void*);
     static void dummy_model_get(ModContext*, void*, UiControlValue*);
     static void dummy_model_set(ModContext*, void*, const UiControlValue*);
+    static void sync_world_get(ModContext*, void*, UiControlValue*);
+    static void sync_world_set(ModContext*, void*, const UiControlValue*);
+    static void sync_bosses_get(ModContext*, void*, UiControlValue*);
+    static void sync_bosses_set(ModContext*, void*, const UiControlValue*);
     static void sync_flags_get(ModContext*, void*, UiControlValue*);
     static void sync_flags_set(ModContext*, void*, const UiControlValue*);
     static void save_recovery_get(ModContext*, void*, UiControlValue*);

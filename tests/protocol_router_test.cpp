@@ -88,6 +88,7 @@ int main() {
         {"owner_changed",Domain::Membership,false,false}, {"room_settings",Domain::Membership,false,false},
         {"name_labels",Domain::Membership,false,false}, {"dummy_model",Domain::Membership,false,false},
         {"sync_flags",Domain::Membership,false,false}, {"sync_world",Domain::Membership,false,false},
+        {"sync_bosses",Domain::Membership,false,false},
         {"remote_collision",Domain::Membership,false,false}, {"pvp_enabled",Domain::Membership,false,false},
         {"voice_settings",Domain::Membership,false,false},
         {"save_recovery_setting",Domain::Membership,false,false},

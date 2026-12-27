@@ -351,7 +351,6 @@ bool sDisplayMidna = false;
 bool sSyncWorld = false;
 bool sRemoteCollision = false;
 bool sSemanticRenderingEnabled = false;
-std::map<std::string, std::map<int32_t, RemoteBombObjectSnapshot>> sRemoteBombs;
 
 }  // namespace
 
@@ -378,21 +377,6 @@ void set_remote_actor_options(bool displayMidna, bool syncWorld,
     sRemoteCollision = remoteCollision;
     sPvpEnabled = pvpEnabled;
     sSemanticRenderingEnabled = semanticRenderingEnabled;
-    if (!sSyncWorld) sRemoteBombs.clear();
-}
-
-void set_remote_bomb_object(const RemoteBombObjectSnapshot& object) {
-    if (!sSyncWorld || object.peerId.empty() || object.objectKind != REMOTE_OBJECT_BOMB) return;
-    auto& peerObjects = sRemoteBombs[object.peerId];
-    const auto existing = peerObjects.find(object.objectId);
-    if (existing != peerObjects.end() && object.sequence <= existing->second.sequence) {
-        return;
-    }
-    peerObjects[object.objectId] = object;
-}
-
-void erase_remote_actor_peer(const std::string& peerId) {
-    sRemoteBombs.erase(peerId);
 }
 
 void reset_remote_actor_bridge() {
@@ -401,7 +385,6 @@ void reset_remote_actor_bridge() {
     sSyncWorld = false;
     sRemoteCollision = false;
     sSemanticRenderingEnabled = false;
-    sRemoteBombs.clear();
     dusk::frame_interp::reset_callbacks();
 }
 
@@ -421,39 +404,7 @@ bool semantic_rendering_enabled() {
     return sSemanticRenderingEnabled;
 }
 
-bool get_remote_bomb_object_for_peer(const std::string& peerId,
-                                     RemoteBombObjectSnapshot* out) {
-    if (!sSyncWorld || out == nullptr) return false;
-    const auto peer = sRemoteBombs.find(peerId);
-    if (peer == sRemoteBombs.end()) return false;
-
-    const char* localStageName = dComIfGp_getStartStageName();
-    const std::string localStage = localStageName != nullptr ? localStageName : "";
-    bool found = false;
-    RemoteBombObjectSnapshot best;
-    for (auto it = peer->second.begin(); it != peer->second.end();) {
-        RemoteBombObjectSnapshot& object = it->second;
-        if (++object.ageTicks > 90 || (!object.active && object.ageTicks > 10)) {
-            it = peer->second.erase(it);
-            continue;
-        }
-        ++it;
-        if (!object.valid || object.objectKind != REMOTE_OBJECT_BOMB) continue;
-        if (!object.stage.empty() && !localStage.empty() && object.stage != localStage) {
-            continue;
-        }
-        if (object.room >= 0 && !dComIfGp_roomControl_checkRoomDisp(object.room)) {
-            continue;
-        }
-        if (!found || object.sequence > best.sequence) {
-            best = object;
-            found = true;
-        }
-    }
-    if (!found) return false;
-    *out = best;
-    return true;
-}
+bool get_remote_bomb_object_for_peer(const std::string&, RemoteBombObjectSnapshot*) { return false; }
 
 void report_remote_link_pvp_target_hit(fopAc_ac_c* remoteLinkActor,
                                        fopAc_ac_c* attackActor,

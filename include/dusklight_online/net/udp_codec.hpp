@@ -26,6 +26,7 @@ enum class PacketType : uint8_t {
     RelayRegister = 6,
     SemanticPoseMsgpack = 7,
     VoiceOpus = 8,
+    ActorState = 9,
 };
 
 enum AckStressFlags : uint8_t {
@@ -39,6 +40,8 @@ enum AckStressFlags : uint8_t {
 enum RemoteObjectFlags : uint8_t {
     ObjectActive = 1 << 0,
     ObjectExploding = 1 << 1,
+    ObjectHit = 1 << 2,
+    ObjectEaten = 1 << 3,
 };
 
 #pragma pack(push, 1)
@@ -55,6 +58,8 @@ struct RemoteObjectPacket {
     uint8_t objectKind = 0;
     uint8_t kind = 0;
     uint8_t flags = 0;
+    int16_t angleX = 0;
+    int16_t angleZ = 0;
 };
 
 struct AckPacket {
@@ -72,7 +77,7 @@ struct VoicePosition {
 };
 #pragma pack(pop)
 
-static_assert(sizeof(RemoteObjectPacket) == 36);
+static_assert(sizeof(RemoteObjectPacket) == 40);
 static_assert(sizeof(AckPacket) == 38);
 static_assert(sizeof(VoicePosition) == 21);
 
@@ -99,6 +104,7 @@ enum class DecodeKind : uint8_t {
     Ack,
     RemoteObject,
     Voice,
+    ActorState,
     RelayRegistration,
 };
 
@@ -113,6 +119,8 @@ struct DecodeResult {
     RemoteObjectPacket remoteObject;
     std::vector<uint8_t> voice;
     VoicePosition voicePosition;
+    std::string recipientId;
+    std::vector<uint8_t> actorState;
     std::string relayToken;
     MessageCommitToken messageToken;
 };
@@ -136,6 +144,9 @@ Datagram encode_remote_object(std::string_view senderId,
                               const RemoteObjectPacket& object);
 Datagram encode_voice(std::string_view senderId, uint32_t sequence,
                       const VoicePosition& position, std::span<const uint8_t> opus);
+inline constexpr size_t kMaxActorStateBytes = 1040;
+Datagram encode_actor_state(std::string_view senderId, std::string_view recipientId,
+                            std::span<const uint8_t> payload);
 Datagram encode_relay_registration(std::string_view clientId, std::string_view token);
 
 class Decoder {
