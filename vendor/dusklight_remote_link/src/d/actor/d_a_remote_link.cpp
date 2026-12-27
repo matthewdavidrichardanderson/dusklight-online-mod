@@ -29,7 +29,9 @@
 #include "JSystem/JKernel/JKRExpHeap.h"
 #include "JSystem/JKernel/JKRMemArchive.h"
 #include "JSystem/JParticle/JPABaseShape.h"
+#include "JSystem/JParticle/JPAEmitterManager.h"
 #include "JSystem/JParticle/JPAParticle.h"
+#include "JSystem/JParticle/JPAResourceManager.h"
 #include "SSystem/SComponent/c_math.h"
 #include "d/actor/d_a_alink.h"
 #include "d/actor/d_a_spinner.h"
@@ -40,6 +42,7 @@
 #include "d/d_com_inf_game.h"
 #include "d/d_item_data.h"
 #include "d/d_particle.h"
+#include "d/d_resorce.h"
 #include "d/d_s_play.h"
 #include "f_op/f_op_overlap_mng.h"
 #include "f_pc/f_pc_draw_priority.h"
@@ -4377,6 +4380,7 @@ int daRemoteLink_c::Execute() {
         stopActionEffects();
         stopSemanticMidnaEffects();
         stopRemoteWaterDrops();
+        stopRemoteWarp();
         stopRemoteLanternFlame(false);
         updatePvpAttentionTarget();
         mPvpMidnaBindActive = false;
@@ -4417,6 +4421,7 @@ int daRemoteLink_c::Execute() {
         stopActionEffects();
         stopSemanticMidnaEffects();
         stopRemoteWaterDrops();
+        stopRemoteWarp();
         stopRemoteLanternFlame(false);
         if (mRemoteTransformBridgeVisible) {
             updateRemoteTransformParticles();
@@ -4456,6 +4461,7 @@ int daRemoteLink_c::Execute() {
         updateRemoteTransformEffectModel(false);
     }
     updateRemoteTransformParticles();
+    updateRemoteWarp();
     updateRemoteWaterDrops();
     // Model calc produces this simulation tick's neck matrix. Updating before
     // calc leaves the target marker one complete tick behind the rendered body.
@@ -7486,6 +7492,126 @@ void daRemoteLink_c::stopRemoteWaterDrops() {
     }
 }
 
+static bool isWarpStage(J3DTevBlock* i_tev, u32 i_stage) {
+    const u32 type = i_tev->getType();
+    const u32 stages = type == 'TVB2' ? 2 : type == 'TVB4' ? 4 : type == 'TV16' ? 16 : 0;
+    return i_stage < stages && i_tev->getTevOrder(i_stage)->getTexMap() == 3;
+}
+
+// Unlike dRes_info_c::onWarpMaterial this can be repeated, and leaves alone any
+// material that has no warp stage, which custom models may lack.
+static void setWarpMaterials(J3DModel* i_model, void* i_warpTex, bool i_on, const cXyz& i_pos,
+                             f32 i_scroll, f32 i_amount) {
+    J3DModelData* data = i_model != NULL ? i_model->getModelData() : NULL;
+    J3DTexture* tex = data != NULL ? data->getTexture() : NULL;
+    if (i_warpTex == NULL || tex == NULL || tex->getNum() == 0 ||
+        tex->getImgDataPtr(tex->getNum() - 1) != i_warpTex ||
+        (i_model->mDiffFlag & 0x2000400) != 0x2000400)
+    {
+        return;
+    }
+
+    for (u16 i = 0; i < data->getMaterialNum(); i++) {
+        J3DMaterial* material = data->getMaterialNodePointer(i);
+        J3DTevBlock* tev = material != NULL ? material->getTevBlock() : NULL;
+        J3DTexGenBlock* gen = material != NULL ? material->getTexGenBlock() : NULL;
+        if (tev == NULL || gen == NULL) continue;
+        const u32 stages = tev->getTevStageNum();
+        const u32 gens = gen->getTexGenNum();
+        const bool on = stages > 1 && gens > 0 && isWarpStage(tev, stages - 1);
+        if (on == i_on) continue;
+        if (i_on && (!isWarpStage(tev, stages) || gens >= 4 || gen->getTexMtx(gens) == NULL)) continue;
+        tev->setTevStageNum(static_cast<u8>(i_on ? stages + 1 : stages - 1));
+        gen->setTexGenNum(i_on ? gens + 1 : gens - 1);
+    }
+
+    if (!i_on || data->getMaterialNum() == 0) return;
+    J3DMaterial* first = data->getMaterialNodePointer(0);
+    J3DTexGenBlock* gen = first->getTexGenBlock();
+    const u32 stages = first->getTevBlock()->getTevStageNum();
+    if (stages > 1 && isWarpStage(first->getTevBlock(), stages - 1) && gen->getTexGenNum() > 0 &&
+        gen->getTexMtx(gen->getTexGenNum() - 1) != NULL &&
+        dComIfGp_getCamera(dComIfGp_getPlayerCameraID(0)) != NULL)
+    {
+        dRes_info_c::setWarpSRT(data, i_pos, i_scroll, i_amount);
+    }
+}
+
+void daRemoteLink_c::applyRemoteWarpMaterials() {
+    for (J3DModel* model : {mpBodyModel, mpHeadModel, mpHandModel, mpFaceModel, mpSwordModel,
+                            mpSheathModel, mpShieldModel, mpHeavyBootModels[0]})
+    {
+        setWarpMaterials(model, mpWarpTexData, mRemoteWarpActive, current.pos,
+                         mRemoteWarpScroll, mRemoteWarpAmount);
+    }
+}
+
+void daRemoteLink_c::stopRemoteWarp() {
+    mRemoteWarpActive = false;
+    for (u32& id : mRemoteWarpEmitters) {
+        if (JPABaseEmitter* emitter = dComIfGp_particle_getEmitter(id)) {
+            emitter->stopDrawParticle();
+            emitter->stopCreateParticle();
+            emitter->becomeInvalidEmitter();
+            emitter->quitImmortalEmitter();
+        }
+        id = 0;
+    }
+}
+
+void daRemoteLink_c::updateRemoteWarp() {
+    if (mRemoteProcId != daAlink_c::PROC_WARP) {
+        if (mRemoteWarpActive) stopRemoteWarp();
+        return;
+    }
+
+    const bool wolf = mVisualState.form == FORM_WOLF;
+    const bool arriving = mRemoteProcVar2 != 0;
+    const f32 full = wolf ? 3.5f : 5.5f;
+    if (!mRemoteWarpActive || mRemoteWarpArriving != arriving) {
+        stopRemoteWarp();
+        mRemoteWarpActive = true;
+        mRemoteWarpArriving = arriving;
+        mRemoteWarpScroll = 0.0f;
+        mRemoteWarpAmount = arriving ? -0.5f : full;
+    }
+
+    const auto emit = [this](size_t slot, u16 effect, const cXyz& pos) {
+        u32& id = mRemoteWarpEmitters[slot];
+        id = dComIfGp_particle_set(id, effect, &pos, &tevStr, &shape_angle, NULL, 0xFF, NULL,
+                                   0xFF, NULL, NULL, NULL);
+        dComIfGp_particle_levelEmitterOnEventMove(id);
+    };
+    if (arriving && !wolf) {
+        emit(0, ID_ZI_J_LK_WARP_APP_A, current.pos);
+    } else if (arriving && mRemoteProcVar5 != 0) {
+        for (u16 i = 0; i < 6; ++i) emit(i, ID_ZI_J_WL_WARP_APP_A + i, current.pos);
+    }
+    if (arriving && (mRemoteProcVar5 == 0 || mRemoteProcVar0 != 0)) return;
+
+    mRemoteWarpScroll += 0.15f;
+    if (mRemoteWarpScroll >= 1.0f) mRemoteWarpScroll -= 1.0f;
+    if (cLib_chaseF(&mRemoteWarpAmount, arriving ? full : -0.5f, 0.06f) || arriving) return;
+
+    u16 effect = wolf ? ID_ZI_J_WL_WARP_DISAPP_A : ID_ZI_J_LK_WARP_DISAPP_A;
+    const char* stage = dComIfGp_getStartStageName();
+    const int room = fopAcM_GetRoomNo(this);
+    if (mRemoteProcVar3 == 0 && stage != NULL &&
+        ((std::strcmp(stage, "F_SP125") == 0 && room == 4) ||
+         (std::strcmp(stage, "D_MN08") == 0 && room == 0)))
+    {
+        // Only their own area loads these, and creating a missing one would crash.
+        effect = wolf ? 0x88C8 : 0x88C7;
+        JPAEmitterManager* manager = dPa_control_c::getEmitterManager();
+        const JPAResourceManager* loaded =
+            manager != NULL ? manager->getResourceManager(static_cast<u8>(1)) : NULL;
+        if (loaded == NULL || !loaded->checkUserIndexDuplication(effect)) return;
+    }
+    const cXyz pos(current.pos.x, current.pos.y + (mRemoteWarpAmount + 0.5f) * 30.0f,
+                   current.pos.z);
+    emit(0, effect, pos);
+}
+
 void daRemoteLink_c::updateRemoteWaterDrops() {
     if (mpBodyModel == NULL || mpBodyModel->getModelData() == NULL) return;
     const bool wolf = mVisualState.form == FORM_WOLF;
@@ -8266,6 +8392,12 @@ int daRemoteLink_c::Draw() {
     const bool drawHumanShadowMidna =
         mRemoteMidnaShadowForm && mVisualState.form != FORM_WOLF;
 
+    applyRemoteWarpMaterials();
+    if (remoteWarpHidden()) {
+        drawSemanticMidna();
+        if (mVisualState.form == FORM_WOLF) dComIfGd_setList();
+        return TRUE;
+    }
     drawModel(mpBodyModel);
     drawSemanticMidna();
     if (mRemoteMidnaShadowForm && mVisualState.form == FORM_WOLF) {
@@ -8427,6 +8559,7 @@ int daRemoteLink_c::Delete() {
         mpItemActorModel != NULL ? (void*)mpItemActorModel->getModelData() : NULL,
         (void*)mpArcHeap);
     stopRemoteWaterDrops();
+    stopRemoteWarp();
     stopRemoteLanternFlame(true);
     stopRemoteBombActor(false);
     stopRemoteActiveSounds();

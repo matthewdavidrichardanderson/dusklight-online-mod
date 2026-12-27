@@ -855,6 +855,16 @@ private:
     void updateRemoteWaterDrops();
     void stopRemoteWaterDrops();
 
+    bool mRemoteWarpActive = false;
+    bool mRemoteWarpArriving = false;
+    f32 mRemoteWarpScroll = 0.0f;
+    f32 mRemoteWarpAmount = 0.0f;
+    std::array<u32, 6> mRemoteWarpEmitters{};
+    void updateRemoteWarp();
+    void stopRemoteWarp();
+    void applyRemoteWarpMaterials();
+    bool remoteWarpHidden() const { return mRemoteWarpActive && mRemoteWarpAmount <= -0.5f; }
+
     int mRemoteTransformEffectProcVar5;
     f32 mRemoteTransformEffectFrame;
     cXyz mRemoteTransformEffectPos;
