@@ -162,7 +162,7 @@ endfunction()
 
 dusklight_remote_link_require_sha256(
     "src/d/actor/d_a_remote_link.cpp"
-    "582062f2f98e0ddc1eff0d496f36b3cd23eeae5f7640033f34fd2e165ed508fa")
+    "f5990f18c7571ac39b7be575f4f54186f6d86d080805ac9463998d096003e550")
 dusklight_remote_link_require_sha256(
     "include/d/actor/d_a_remote_link.h"
     "4cf479c730182ef5cdc76ab78e809d7b8af0b4388ec3b6a2ace62492388d2134")

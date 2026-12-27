@@ -3826,9 +3826,8 @@ void daRemoteLink_c::updatePvpAttentionTarget() {
     attention_info.position = eyePos;
     attention_info.position.y += mVisualState.form == FORM_WOLF ? 22.0f : 50.0f;
     attention_info.field_0xa = 30;
-    // Match ordinary ground enemies such as Bulblins and ReDeads instead of the
-    // very long-range preset previously used here.
-    attention_info.distances[fopAc_attn_BATTLE_e] = 3;
+    // The range of ordinary enemies, but a lower priority so they get the lock first.
+    attention_info.distances[fopAc_attn_BATTLE_e] = 35;
 
     if (mRemotePresentationVisible && mHasRemotePose && dusk::multiplayer::pvp_enabled() &&
         !isRemoteLinkInteractionUnsafe() && !isRemoteDeadProc(mRemoteProcId))
