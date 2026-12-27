@@ -2927,12 +2927,30 @@ struct ActorSync::Impl {
         const bool rider = t.schema == &bombRider;
         if (!rider && (l->mHookTargetAcKeep.getActor() != t.actor ||
             !fopAcM_CheckStatus(t.actor, fopAcStts_UNK_0x200000_e | fopAcStts_UNK_0x80000_e))) return;
-        if (const Record* r = record_of(t); r != nullptr && (r->scene || r->held)) return;
+        if (const Record* r = record_of(t); r != nullptr && (r->scene || (r->held && fopAcM_GetName(t.actor) != fpcNm_B_OB_e))) return;
         if (const auto p = peers.find(t.owner); p != peers.end() && (p->second.view.grip & kGripHook)) return;
         std::vector<Contact> peek;
         take_contacts(t, false, peek);
         if (std::ranges::any_of(peek, [&](const Contact& c) {
-                return c.defending && (rider ? c.attackerName == fpcNm_BOOMERANG_e : c.attackerKind == kLink && (c.type & AT_TYPE_HOOKSHOT)); })) take(t);
+                return c.defending && (rider ? c.attackerName == fpcNm_BOOMERANG_e : c.attackerKind == kLink && (c.type & AT_TYPE_HOOKSHOT)); })) {
+            take(t);
+            if (t.owner == localId && fopAcM_GetName(t.actor) == fpcNm_B_OB_e) end_swallow(t.actor);
+        }
+    }
+    // The player inside him finishes that scene in their own game.
+    static void end_swallow(fopAc_ac_c* a) {
+        if (!swallowing(a)) return;
+        auto* b = reinterpret_cast<b_ob_class*>(a);
+        if (b->mCoreBattleMode != 0) {
+            constexpr int kWait = 0x1E;
+            b->mCoreAnm = kWait; b->mCoreAnmMode = J3DFrameCtrl::EMode_LOOP;
+            for (const u32 id : b->mTentacleActorIDs) {
+                auto* oh = reinterpret_cast<b_oh_class*>(fopAcM_SearchByID(id));
+                if (oh == nullptr || (oh->mAction != OH_ACTION_CAUGHT && !lunging(fopAcM_SearchByID(id), 3))) continue;
+                oh->mAction = OH_ACTION_WAIT; oh->mActionPhase = 0; oh->field_0xc98 = oh->field_0xca2 = 0;
+            }
+        } else { b->mAction = OB_ACTION_FISH_NORMAL; b->mMode = 0; }
+        b->mDemoAction = 0; b->field_0x4794 = 180;
     }
     void cling(Tracked& t) {
         if (t.owner == localId || t.owner.empty() || local.busy || t.schema->kind == 3 || !clings(t.actor)) return;
@@ -4554,6 +4572,7 @@ struct ActorSync::Impl {
     void yield_to(Tracked& t, const std::string& peer, uint16_t epoch) {
         if (t.owner == peer) { t.epoch = epoch; return; }
         t.seam = t.captured && !t.owner.empty();
+        if (t.owner == localId && fopAcM_GetName(t.actor) == fpcNm_B_OB_e && swallowing(t.actor)) swallowed = tick;
         t.owner = peer; t.epoch = epoch; t.ahead = false; t.silent = 0; t.nearer = 0; t.incoming.clear(); t.heard.clear();
     }
 
@@ -5328,6 +5347,8 @@ void skipper_post(ModContext*, void*, void* result, void*) {
     if (!sSync) return;
     sSync->skipping = false; sSync->watched(ActorSync::Impl::kSkipping);
     if (result != nullptr && *static_cast<bool*>(result)) sSync->scene_skipped();
+    // Some bosses check this flag themselves, and would skip here without waiting for whoever runs the scene.
+    if (sSync->joined != 0 && sSync->ask == sSync->show.serial) dComIfGp_getEvent()->offFlag2(8);
 }
 void scene_end_post(ModContext*, void*, void*, void*) {
     if (!sSync) return;
