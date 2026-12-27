@@ -64,6 +64,7 @@ void daRemoteLink_c::stopActionEffects() {
     stopEmitters(mFreezeEmitter);
     mFreeze.reset();
     mFreezeShown = false;
+    mSwing = mHurt = mSwordTrail.field_0x14 = 0;
     if (mWind) stopWind();
 }
 
@@ -109,8 +110,37 @@ void daRemoteLink_c::updateFreezeEffect() {
     }
 }
 
+void daRemoteLink_c::setRemoteStrike(int swing, bool reversed, int hurt) {
+    mSwing = swing;
+    mSwingReversed = reversed;
+    mHurt = hurt;
+}
+
+void daRemoteLink_c::updateSwordTrail() {
+    auto& trail = mSwordTrail;
+    if (mSwing == 0 || !mpSwordModel || mVisualState.form == FORM_WOLF) {
+        trail.field_0x14 = std::max(trail.field_0x14 - 10, 0);
+        mTrailStarted = false;
+        return;
+    }
+    const Vec tipLocal = {mRemoteSwordVariant == 3 ? 120.0f : 100.0f, 0.0f, 0.0f};
+    const Vec edgeLocal = {0.0f, 0.0f, mSwingReversed ? 1.0f : -1.0f};
+    MtxP sword = mpSwordModel->getBaseTRMtx();
+    cXyz tip, base, edge;
+    mDoMtx_multVec(sword, &tipLocal, &tip);
+    mDoMtx_multVecZero(sword, &base);
+    mDoMtx_multVecSR(sword, &edgeLocal, &edge);
+    trail.field_0x20 = mSwing;
+    // A warp mid-swing must not stretch the trail across the room.
+    if (mTrailStarted && (base - trail.field_0x308[0]).abs2() < 500.0f * 500.0f)
+        trail.copyBlur(&tip, &base, &edge);
+    else trail.initBlur(0.0f, 0, &tip, &base, &edge);
+    mTrailStarted = true;
+}
+
 void daRemoteLink_c::updateActionEffects() {
     updateFreezeEffect();
+    updateSwordTrail();
     if (mSpinEffect == SpinEffect::None) return;
     const bool mounted = mSpinEffect == SpinEffect::Horse;
     if (!mpBodyModel || mVisualState.form == FORM_WOLF ||

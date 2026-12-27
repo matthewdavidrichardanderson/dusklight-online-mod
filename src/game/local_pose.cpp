@@ -1029,6 +1029,22 @@ bool build_local_pose(uint32_t sequence, bool manualSyncReady,
         state["freeze_fx"] = {link->tevStr.TevColor.r, link->tevStr.TevColor.g,
                               link->tevStr.TevColor.b, frozen, iceBlock};
     }
+    if (semanticGameplay) {
+        const auto proc = link->mProcID;
+        const bool spinning = proc == daAlink_c::PROC_CUT_TURN ||
+            proc == daAlink_c::PROC_BOARD_CUT_TURN || proc == daAlink_c::PROC_HORSE_CUT_TURN ||
+            (proc == daAlink_c::PROC_CUT_LARGE_JUMP_LAND && link->mProcVar2.field_0x300c != 0);
+        if (!wolf && !spinning && link->checkResetFlg0(daPy_py_c::RFLG0_UNK_2) &&
+            !link->checkCutTypeNoBlur()) {
+            state["swing"] = link->m_swordBlur.field_0x20;
+        }
+        if (link->mDamageTimer != 0 && !link->checkMagicArmorNoDamage()) {
+            const int timer = link->mDamageTimer + link->mDamageColorTime;
+            const int hurt = (timer > 32 ? 15 : timer > 16 ? 10 : 5) *
+                             std::fabs(cM_ssin(timer * 0x800));
+            if (hurt != 0) state["hurt"] = hurt;
+        }
+    }
     if (semanticGameplay && boomerangVisualValid) {
         json boomerang = {{"link_anchored", boomerangLinkAnchored}};
         if (!boomerangLinkAnchored) {

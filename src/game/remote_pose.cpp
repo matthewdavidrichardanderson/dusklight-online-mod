@@ -1028,6 +1028,8 @@ bool decode_peer_pose(const json& message, const std::string& peerId,
             pose.spinEffect = static_cast<SpinEffect>(fx[0].get<int>());
             pose.spinLeft = fx[1].get<bool>();
         }
+        pose.swing = std::clamp(state.value("swing", 0), 0, 255);
+        pose.hurt = std::clamp(state.value("hurt", 0), 0, 255);
         pose.freeze.reset();
         if (state.contains("freeze_fx")) {
             const auto& fx = state.at("freeze_fx");

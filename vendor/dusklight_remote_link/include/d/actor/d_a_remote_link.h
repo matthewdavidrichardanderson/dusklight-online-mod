@@ -2,6 +2,7 @@
 #define D_A_REMOTE_LINK_H
 
 #include "SSystem/SComponent/c_phase.h"
+#include "d/actor/d_a_alink.h"
 #include "d/d_resorce.h"
 #include "d/d_cc_d.h"
 #include "d/d_eye_hl.h"
@@ -89,6 +90,7 @@ public:
                                       s16 i_stopTime, f32 i_itemFrame,
                                       f32 i_tipFrame, f32 i_subTipFrame);
     void setRemoteSpinEffect(dusk::multiplayer::SpinEffect effect, bool left);
+    void setRemoteStrike(int swing, bool reversed, int hurt);
     void setRemoteFreeze(const std::optional<dusk::multiplayer::FreezeVisual>& freeze);
     void setRemoteBoomerangVisualState(bool i_valid, bool i_linkAnchored,
                                        const std::optional<dusk::multiplayer::BoomerangWind>& wind,
@@ -312,6 +314,7 @@ private:
     void stopWind();
     void updateActionEffects();
     void updateFreezeEffect();
+    void updateSwordTrail();
     void stopActionEffects();
     void updateRemoteBoomerangVisual(bool i_presentation);
     void updateRemoteCopyRodVisual(bool i_presentation);
@@ -722,6 +725,11 @@ private:
     std::optional<dusk::multiplayer::FreezeVisual> mFreeze;
     bool mFreezeShown = false;
     std::array<u32, 1> mFreezeEmitter{};
+    daAlink_blur_c mSwordTrail;
+    int mSwing = 0;
+    int mHurt = 0;
+    bool mSwingReversed = false;
+    bool mTrailStarted = false;
     std::array<u32, 3> mWindEmitters{};
     J3DModel* mpWindModel = nullptr;
     J3DAnmTextureSRTKey* mpWindTexture = nullptr;

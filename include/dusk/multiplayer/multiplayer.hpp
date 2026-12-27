@@ -130,6 +130,8 @@ struct PeerPoseSnapshot {
     SpinEffect spinEffect = SpinEffect::None;
     bool spinLeft = false;
     std::optional<FreezeVisual> freeze;
+    int swing = 0;
+    int hurt = 0;
     std::optional<BoomerangWind> boomerangWind;
     bool valid = false;
     // Receiver-only clock; never serialized or used for network acknowledgement.

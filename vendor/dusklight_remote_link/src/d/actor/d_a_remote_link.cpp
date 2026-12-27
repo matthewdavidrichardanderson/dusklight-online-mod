@@ -1188,6 +1188,8 @@ daRemoteLink_c::daRemoteLink_c()
     mVisualState.form = FORM_HUMAN_KOKIRI;
     mIronBallChainPacket.setOwner(this);
     mHookshotChainPacket.setOwner(this);
+    mSwordTrail.m_blurTex = NULL;
+    mSwordTrail.field_0x14 = 0;
     for (u32 i = 0; i < ARRAY_SIZE(mOwnedResourceCache); ++i) {
         mOwnedResourceCache[i].index = -1;
         mOwnedResourceCache[i].resource = NULL;
@@ -3596,7 +3598,14 @@ int daRemoteLink_c::CreateHeap() {
     }
 
     // The BCK calculator must be initialized inside the actor's solid heap.
-    if (mVisualState.form != FORM_WOLF) setupWind(mEquipmentArchives[l_eqArcAlink]);
+    if (mVisualState.form != FORM_WOLF) {
+        auto& alink = mEquipmentArchives[l_eqArcAlink];
+        setupWind(alink);
+        if (alink.archive != NULL) {
+            mSwordTrail.m_blurTex =
+                static_cast<ResTIMG*>(alink.archive->getIdxResource(dRes_ID_ALINK_BTI_BLUR_e));
+        }
+    }
 
     // TP draws this one-joint model in place of Link while the player archive is
     // being swapped. It is distinct from the animated AL_WF overlay and needs no
@@ -8387,6 +8396,9 @@ int daRemoteLink_c::Draw() {
         tevStr.TevColor.r = mFreeze->r;
         tevStr.TevColor.g = mFreeze->g;
         tevStr.TevColor.b = mFreeze->b;
+    } else if (mHurt != 0) {
+        tevStr.TevKColor.r = mHurt;
+        tevStr.TevKColor.g = 0;
     }
     applyRemoteTransformMaterialColor(mRemoteTransformEffectActive);
     const bool drawHumanShadowMidna =
@@ -8420,6 +8432,7 @@ int daRemoteLink_c::Draw() {
     drawModel(mpHandModel);
     drawModel(mpHeadModel);
     drawModel(mpFaceModel);
+    if (mHurt != 0) tevStr.TevKColor.r = 0;
     if (isRemoteTransformProc(mRemoteProcId)) {
         drawModel(mpSwordModel);
         drawModel(mpSheathModel);
@@ -8505,6 +8518,9 @@ int daRemoteLink_c::Draw() {
         drawModel(mpSheathModel);
     }
     drawModel(mpShieldModel);
+    if (mSwordTrail.field_0x14 > 0 && mSwordTrail.m_blurTex != NULL) {
+        dComIfGd_entryZSortXluList(&mSwordTrail, mSwordTrail.field_0x308[0]);
+    }
 
     if (drawHumanShadowMidna) {
         dComIfGd_setListDark();
@@ -8564,6 +8580,7 @@ int daRemoteLink_c::Delete() {
     stopRemoteBombActor(false);
     stopRemoteActiveSounds();
     stopActionEffects();
+    mSwordTrail.mBlurTexObj.reset();
     releaseSemanticMidna();
     dusklight_online::game::release_mounts(this);
     for (u32 i = 0; i < ARRAY_SIZE(mBlendBckCache); ++i) {
