@@ -62,7 +62,9 @@ void update_visual_overlays(
     const std::map<std::string, uint32_t>& latencies,
     const ProgressionPromptView& progressionPrompt);
 void push_online_notification(std::string text, float durationSeconds = 5.0f,
-                              bool warning = false);
+                              bool warning = false, std::string_view topic = {});
+void clear_lobby_notifications();
+void update_online_notifications();
 void set_dance_prompt(std::optional<std::array<float, 3>> position);
 void set_speedrun_prompt(const SpeedrunPromptView& prompt);
 void push_online_player_notification(std::string playerName, std::string itemName,

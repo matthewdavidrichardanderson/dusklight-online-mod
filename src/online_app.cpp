@@ -696,6 +696,7 @@ void OnlineApp::match_player_colour() {
 }
 
 void OnlineApp::update() {
+    game::update_online_notifications();
     if (game_ != nullptr)
         game_->set_progression_prompts_enabled(bool_value(config_.syncPrompts));
     if (const auto binding = game::take_voice_mute_hotkey_binding()) {
@@ -837,7 +838,7 @@ void OnlineApp::update() {
             const bool isOwner = !event.ingress.clientId.empty() &&
                                  ownerId == event.ingress.clientId;
             if (event.ingress.mode == net::Mode::Relay && relayOwnerStateKnown_ && !wasRelayOwner_ && isOwner) {
-                game::push_online_notification("You are now the lobby host.");
+                game::push_online_notification("You are now the lobby host.", 5.0f, false, "host");
             }
             relayOwnerStateKnown_ = true;
             wasRelayOwner_ = isOwner;
@@ -875,10 +876,11 @@ void OnlineApp::update() {
             statusMessage_ = event.ingress.mode == net::Mode::CloudRoom ?
                 "Joined Cloudflare room " + connectedLobbyName_ :
                 "Connected to " + connectedLobbyName_;
+            if (!reconnected) game::clear_lobby_notifications();
             game::push_online_notification(
                 std::string(reconnected ? "Reconnected to lobby " :
                             relayHostIntent_ ? "Hosting lobby " : "Joined lobby ") +
-                connectedLobbyName_ + ".");
+                connectedLobbyName_ + ".", 5.0f, false, "connection");
             pendingLobbyFailurePrefix_.clear();
             pendingLobbyFailureNotified_ = false;
             relayOwnerStateKnown_ = net::is_room_mode(event.ingress.mode);
@@ -896,15 +898,17 @@ void OnlineApp::update() {
                 log_info("MP_CLOUD_DISCONNECT reason=" + event.detail);
             if (transport_.status().reconnecting) {
                 statusMessage_ = "Connection lost — reconnecting to lobby " + connectedLobbyName_;
-                game::push_online_notification(statusMessage_ + ".", 5.0f, true);
+                game::push_online_notification(statusMessage_ + ".", 5.0f, true, "connection");
             } else if (!connectedLobbyName_.empty()) {
+                game::clear_lobby_notifications();
                 if (event.detail == "user requested") {
-                    game::push_online_notification("Left lobby " + connectedLobbyName_ + ".");
+                    game::push_online_notification("Left lobby " + connectedLobbyName_ + ".",
+                                                   5.0f, false, "connection");
                 } else {
                     game::push_online_notification(
                         failure_message("Disconnected from lobby " + connectedLobbyName_,
                                         event.detail),
-                        5.0f, true);
+                        5.0f, true, "connection");
                 }
                 connectedLobbyName_.clear();
             } else if (event.detail != "user requested" && !pendingLobbyFailurePrefix_.empty()) {
@@ -945,7 +949,7 @@ void OnlineApp::update() {
             } else if (!event.detail.empty()) {
                 statusMessage_ = "Online error: " + event.detail;
                 game::push_online_notification(
-                    failure_message("Online error", event.detail), 5.0f, true);
+                    failure_message("Online error", event.detail), 5.0f, true, "error");
             }
             break;
         default:
@@ -1577,7 +1581,7 @@ void OnlineApp::begin_lobby_attempt(std::string failurePrefix) {
 void OnlineApp::notify_lobby_attempt_failure(std::string_view detail) {
     if (pendingLobbyFailurePrefix_.empty() || pendingLobbyFailureNotified_) return;
     game::push_online_notification(
-        failure_message(pendingLobbyFailurePrefix_, detail), 5.0f, true);
+        failure_message(pendingLobbyFailurePrefix_, detail), 5.0f, true, "connection");
     pendingLobbyFailureNotified_ = true;
 }
 
@@ -1651,7 +1655,9 @@ void OnlineApp::host_direct() {
         statusMessage_ = "Hosting direct lobby";
         begin_lobby_attempt({});
         connectedLobbyName_ = transport_.status().room;
-        game::push_online_notification("Hosting lobby " + connectedLobbyName_ + ".");
+        game::clear_lobby_notifications();
+        game::push_online_notification("Hosting lobby " + connectedLobbyName_ + ".",
+                                       5.0f, false, "connection");
     }
 }
 

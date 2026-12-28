@@ -5095,7 +5095,7 @@ void GameAdapter::peer_joined(std::string_view peerId, std::string_view name) {
     peerNames_[std::string(peerId)] = std::string(name);
     publish_player_color();
     push_online_notification((name.empty() ? std::string(peerId) : std::string(name)) +
-                             " joined the lobby.");
+                             " joined the lobby.", 5.0f, false, "player:" + std::string(peerId));
 }
 
 void GameAdapter::peer_left(std::string_view peerId) {
@@ -5103,7 +5103,7 @@ void GameAdapter::peer_left(std::string_view peerId) {
     const std::string key(peerId);
     const auto nameIt = peerNames_.find(key);
     push_online_notification((nameIt != peerNames_.end() ? nameIt->second : key) +
-                             " left the lobby.");
+                             " left the lobby.", 5.0f, false, "player:" + key);
     peerNames_.erase(key);
     appearance::forget_peer(key);
     peerPresence_.erase(key);

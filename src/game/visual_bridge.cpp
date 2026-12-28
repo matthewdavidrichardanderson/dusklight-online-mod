@@ -198,6 +198,13 @@ struct DancePromptArt {
 };
 std::unique_ptr<DancePromptArt> sDancePromptArt;
 std::vector<Notification> sNotifications;
+struct WaitingToast {
+    std::string text, topic;
+    float seconds;
+    bool warning;
+};
+std::deque<WaitingToast> sWaitingToasts;
+std::chrono::steady_clock::time_point sNextToastAt{};
 std::deque<ChatLine> sChatLines;
 std::optional<std::string> sPendingChatSubmission;
 std::array<char, kMaxChatTextBytes + 1> sChatInput{};
@@ -2415,6 +2422,8 @@ void uninstall_visual_hooks() {
     sGetHostContext = nullptr;
     sHostMirrorMode = false;
     reset_visual_overlays();
+    sWaitingToasts.clear();
+    sNextToastAt = {};
     if (sFontAtlas != nullptr) {
         svc_resource->free(mod_ctx, &sFontAtlas->fontBuffer);
         svc_resource->free(mod_ctx, &sFontAtlas->uiFontBuffer);
@@ -2456,18 +2465,35 @@ void update_visual_overlays(
     sProgressionPrompt = progressionPrompt;
 }
 
-void push_online_notification(std::string text, float durationSeconds, bool warning) {
+// Dusklight's own toast list cannot be edited, so messages wait here until the last one is gone.
+void push_online_notification(std::string text, float durationSeconds, bool warning,
+                              std::string_view topic) {
     if (text.empty()) return;
-    const std::string escaped = escape_toast_rml(text);
-    const std::string body = warning ?
+    if (!topic.empty())
+        std::erase_if(sWaitingToasts, [&](const WaitingToast& t) { return t.topic == topic; });
+    sWaitingToasts.push_back({std::move(text), std::string(topic), durationSeconds, warning});
+}
+
+void clear_lobby_notifications() {
+    std::erase_if(sWaitingToasts, [](const WaitingToast& t) { return !t.topic.empty(); });
+}
+
+void update_online_notifications() {
+    const auto now = std::chrono::steady_clock::now();
+    if (sWaitingToasts.empty() || now < sNextToastAt) return;
+    const WaitingToast next = std::move(sWaitingToasts.front());
+    sWaitingToasts.pop_front();
+    const std::string escaped = escape_toast_rml(next.text);
+    const std::string body = next.warning ?
         "<row><span>" + escaped + "</span><icon class=\"warning\"></icon></row>" :
         escaped;
     UiToastDesc toast = UI_TOAST_DESC_INIT;
-    toast.type = warning ? "online-warning" : "online";
+    toast.type = next.warning ? "online-warning" : "online";
     toast.body_rml = body.c_str();
     toast.duration_ms = static_cast<uint32_t>(
-        std::clamp(durationSeconds * 1000.0f, 1.0f, 3600000.0f));
+        std::clamp(next.seconds * 1000.0f, 1.0f, 3600000.0f));
     svc_ui->push_toast(mod_ctx, &toast);
+    sNextToastAt = now + std::chrono::milliseconds(toast.duration_ms + 500);
 }
 
 void set_dance_prompt(std::optional<std::array<float, 3>> position) {
