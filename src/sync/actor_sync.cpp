@@ -484,7 +484,7 @@ void apply_link(const LinkView& v) {
     l->attention_info.position = xyz(v.attention); l->speed = xyz(v.speed);
     l->current.angle = ang(v.angle); l->shape_angle = ang(v.shape);
     l->speedF = v.speedF;
-    if (dComIfGs_getSelectEquipSword() != v.sword) dComIfGs_setSelectEquipSword(v.sword);
+    g_dComIfG_gameInfo.info.getPlayer().getPlayerStatusA().setSelectEquip(COLLECT_SWORD, v.sword);
     dComIfGp_clearPlayerStatus0(0, ~0u); dComIfGp_setPlayerStatus0(0, v.status0);
     dComIfGp_clearPlayerStatus1(0, ~0u); dComIfGp_setPlayerStatus1(0, v.status1);
     l->mNoResetFlg0 = (l->mNoResetFlg0 & ~kLinkFlags) | (v.flags & kLinkFlags);

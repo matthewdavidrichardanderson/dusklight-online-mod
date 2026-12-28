@@ -663,7 +663,7 @@ bool base64_decode(const std::string& text, std::vector<uint8_t>& out) {
     return true;
 }
 
-constexpr uint16_t kUnsyncedEventBits[] = {0x0580, 0x4D08, 0x0502, 0x6140};
+constexpr uint16_t kUnsyncedEventBits[] = {0x0580, 0x4D08, 0x0502, 0x6140, 0x1F40, 0x1F10};
 static_assert(dSv_event_flag_c::M_033 == 0x0840);
 static_assert(dSv_event_flag_c::M_035 == 0x0810);
 static_assert(dSv_event_flag_c::M_036 == 0x0808);
