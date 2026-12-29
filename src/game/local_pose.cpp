@@ -292,8 +292,14 @@ bool build_local_pose(uint32_t sequence, bool manualSyncReady,
         if (json* wet = frozenState.contains("water_drop_state") ?
                             &frozenState["water_drop_state"] : nullptr;
             wet != nullptr && wet->is_array() && wet->size() == 6) {
-            (*wet)[0] = sequence;
-            (*wet)[3] = sequence;
+            // The stored state counts from when it last changed, so dry it up to the frozen pose first.
+            const int64_t posed = sLastGameplayPose.value("sequence", int64_t{sequence});
+            for (size_t i = 0; i < 6; i += 3) {
+                const int64_t since = posed - (*wet)[i].get<int64_t>();
+                const WetState now = advance_wet_state({(*wet)[i + 1].get<int>(), (*wet)[i + 2].get<int>()},
+                                                       uint32_t(std::clamp<int64_t>(since, 0, 170)));
+                (*wet)[i] = sequence; (*wet)[i + 1] = now.timer; (*wet)[i + 2] = now.fade;
+            }
         }
         if (diagnostics != nullptr) *diagnostics = sLastGameplayPoseDiagnostics;
         return true;
