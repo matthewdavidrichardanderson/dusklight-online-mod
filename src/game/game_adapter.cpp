@@ -16,6 +16,7 @@
 #include "dusklight_online/sync/actor_sync.hpp"
 #include "dusklight_online/game/collectible_visual_bridge.hpp"
 #include "dusklight_online/game/floor_switch_bridge.hpp"
+#include "dusklight_online/game/live_menu.hpp"
 #include "dusklight_online/game/local_pose.hpp"
 #include "dusklight_online/game/local_event_visibility.hpp"
 #include "dusklight_online/game/randomizer_item_names.hpp"
@@ -2718,6 +2719,7 @@ ModResult GameAdapter::initialize_hooks(ModError* error) {
         return mods::set_error(error, MOD_UNAVAILABLE,
                                "required item grant observer is unavailable");
     }
+    live_menu::install();
     dusk::multiplayer::set_remote_pvp_hit_callback(&remote_link_pvp_target_hit);
     hooksInstalled_ = true;
     return MOD_OK;
@@ -2791,6 +2793,7 @@ void GameAdapter::shutdown_hooks() {
     mods::hook::uninstall<NullParticleDeleteHook>();
     mods::hook::uninstall<DeleteTagRepairHook>();
     mods::hook::uninstall<SafeLineQueueHook>();
+    live_menu::uninstall();
     uninstall_visual_hooks();
     uninstall_bomb_hooks();
     uninstall_audio_hooks();

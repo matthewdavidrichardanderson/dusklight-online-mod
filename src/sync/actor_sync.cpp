@@ -132,6 +132,7 @@
 #include "m_Do/m_Do_mtx.h"
 
 #include "dusklight_online/game/bomb_bridge.hpp"
+#include "dusklight_online/game/live_menu.hpp"
 #include "d/d_bomb.h"
 #include "dusklight_online/logging.hpp"
 #include "dusklight_online/sync/actor_schema.hpp"
@@ -3897,6 +3898,14 @@ struct ActorSync::Impl {
         if (l == nullptr || !dComIfGp_event_runCheck() || dComIfGp_event_getPt1() != l) return false;
         return dComIfGp_getEvent()->getMode() == dEvt_mode_TALK_e || (l->mProcID == daAlink_c::PROC_METAMORPHOSE && l->field_0x3198 != 0);
     }
+    // An enemy someone else runs keeps moving behind this player's menus.
+    bool goes_on(const fopAc_ac_c* a) const {
+        const auto it = tracked.find(a);
+        if (!active || it == tracked.end() || it->second.schema == nullptr || it->second.owner == localId) return false;
+        if (it->second.schema->kind != 1 && it->second.schema->kind != 3) return false;
+        const auto p = peers.find(it->second.owner);
+        return p != peers.end() && !p->second.view.busy;
+    }
     void link_ended() {
         linkRunning = false;
         // Enemies run by someone else go on meanwhile and must not hit him. He turns these on again himself.
@@ -5346,6 +5355,7 @@ HookAction execute_pre(ModContext*, void* args, void* result, void*) {
     if (sSync == nullptr) return HOOK_CONTINUE;
     auto* a = static_cast<fopAc_ac_c*>(mods::arg<void*>(args, 0));
     if (a != nullptr && fopAcM_GetName(a) == fpcNm_Obj_BossWarp_e) sSync->stand_for_ending(a);
+    if (sSync->goes_on(a)) game::live_menu::lift();
     const bool runs = sSync->before(a);
     sSync->watch(ActorSync::Impl::kRunning, a);
     if (runs && sSync->active) effects::begin(a);
@@ -5360,6 +5370,7 @@ void execute_post(ModContext*, void* args, void*, void*) {
     effects::end();
     sSync->watched(ActorSync::Impl::kRunning);
     sSync->after(a);
+    game::live_menu::lower();
 }
 HookAction draw_pre(ModContext*, void* args, void*, void*) {
     if (sSync == nullptr) return HOOK_CONTINUE;

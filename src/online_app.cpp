@@ -7,6 +7,7 @@
 #include "dusklight_online/game/emotes.hpp"
 #include "dusklight_online/game/skins.hpp"
 #include "dusklight_online/game/game_adapter.hpp"
+#include "dusklight_online/game/live_menu.hpp"
 #include "dusklight_online/game/local_pose.hpp"
 #include "dusklight_online/game/mounts.hpp"
 #include "dusklight_online/game/protocol_router.hpp"
@@ -1019,6 +1020,8 @@ void OnlineApp::update() {
                currentStatus.state == net::State::Connected)
             : currentStatus.welcomed);
     game::appearance::set_lobby_active(lobbyActive);
+    game::live_menu::set_enabled(lobbyActive);
+    game::live_menu::tick();
     game::set_voice_mute_indicator(lobbyActive && kVoiceRuntimeAvailable &&
                                    voice_ != nullptr &&
                                    bool_value(config_.voiceEnabled) &&

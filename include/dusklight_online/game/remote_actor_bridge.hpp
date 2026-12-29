@@ -20,5 +20,6 @@ void register_remote_depth_particle(u32 emitterId);
 fpc_ProcID create_remote_actor_process(u32 actorParams, const cXyz* position, int room,
                                        const csXyz* angle, const cXyz* scale, s8 argument);
 int delete_remote_actor_process(fpc_ProcID processId);
+bool is_remote_actor(const void* process);
 
 }  // namespace dusklight_online::game

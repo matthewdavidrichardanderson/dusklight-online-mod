@@ -460,6 +460,7 @@ set(ONLINE_GAME_SOURCES
     src/game/collectible_visual_bridge.cpp
     src/game/floor_switch_bridge.cpp
     src/game/game_adapter.cpp
+    src/game/live_menu.cpp
     src/game/local_pose.cpp
     src/game/protocol_router.cpp
     src/game/randomizer_check_names.cpp

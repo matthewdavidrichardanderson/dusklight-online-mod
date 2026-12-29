@@ -221,6 +221,10 @@ fpc_ProcID create_remote_actor_process(u32 actorParams, const cXyz* position, in
     return processId;
 }
 
+bool is_remote_actor(const void* process) {
+    return std::ranges::any_of(sRemoteProcesses, [&](const auto& entry) { return entry.second == process; });
+}
+
 int delete_remote_actor_process(fpc_ProcID processId) {
     const auto known = sRemoteProcesses.find(processId);
     base_process_class* process = known != sRemoteProcesses.end()
