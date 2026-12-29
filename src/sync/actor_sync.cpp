@@ -177,6 +177,7 @@ DEFINE_HOOK(&fopAcM_createItemForDirectGet, SyncDirectDrop);
 DEFINE_HOOK(&fopAcM_createItemForSimpleDemo, SyncSimpleDrop);
 DEFINE_HOOK(&daItem_c::itemGetNextExecute, SyncItemTaken);
 DEFINE_HOOK(&dEvt_control_c::moveApproval, SyncApproval);
+DEFINE_HOOK(&dCamera_c::SetTagData, SyncCameraTag);
 DEFINE_HOOK(&fopMsgM_messageSetDemo, SyncTitle);
 DEFINE_HOOK(static_cast<fpc_ProcID (*)(u32, u32)>(&fopMsgM_messageSet), SyncText);
 DEFINE_HOOK(&fopAcM_orderPotentialEvent, SyncOrder);
@@ -3409,6 +3410,23 @@ struct ActorSync::Impl {
         fopAcM_cancelHookCarryNow(t.actor);
         if (held) l->mHookTargetAcKeep.clearData();
     }
+    uint32_t rode{};
+    // Argorok turns on arena cameras with shared switches, but they are only meant for whoever is on him.
+    bool rider_view(const fopAc_ac_c* tag) {
+        const uint32_t flag = fopAcM_GetParam(tag) >> 8 & 0xFF;
+        auto* l = link();
+        if (!active || !any_peer() || l == nullptr || flag == 0xFF) return false;
+        for (const auto& [ptr, t] : tracked) {
+            if (fopAcM_GetName(t.actor) != fpcNm_B_DR_e || separate(t)) continue;
+            const auto* d = static_cast<const daB_DR_c*>(t.actor);
+            if (flag != d->bitSw && flag != d->bitSw2 && flag != d->bitSw3) continue;
+            const bool held = fopAcM_checkHookCarryNow(t.actor) && (l->mCargoCarryAcKeep.getActor() == t.actor || l->mHookTargetAcKeep.getActor() == t.actor);
+            // His own ride keeps the camera until the switches go off after the fall.
+            if (hanging(t.actor) || (held && t.owner == localId) || (rode != 0 && tick - rode < 30)) { rode = tick; return false; }
+            return true;
+        }
+        return false;
+    }
     void tie_chains(Tracked& t) {
         if (fopAcM_GetName(t.actor) != fpcNm_E_FM_e) return;
         auto* fm = reinterpret_cast<e_fm_class*>(t.actor);
@@ -5481,6 +5499,10 @@ void taken_post(ModContext*, void* args, void*, void*) {
     if (sSync != nullptr) sSync->item_taken(mods::arg<daItem_c*>(args, 0));
 }
 
+HookAction camera_tag_pre(ModContext*, void* args, void*, void*) {
+    const auto* tag = mods::arg<fopAc_ac_c*>(args, 1);
+    return sSync != nullptr && tag != nullptr && sSync->rider_view(tag) ? HOOK_SKIP_ORIGINAL : HOOK_CONTINUE;
+}
 void approval_post(ModContext*, void*, void* result, void*) {
     if (sSync == nullptr || result == nullptr || !sSync->run.replica || link() == nullptr) return;
     if (sSync->run.shown) { *static_cast<int*>(result) = 2; return; }
@@ -5685,6 +5707,7 @@ bool ActorSync::initialize() {
     need("simple drop", mods::hook::add_pre<SyncSimpleDrop>(&direct_pre));
     need("item taken", mods::hook::add_post<SyncItemTaken>(&taken_post));
     need("approval", mods::hook::add_post<SyncApproval>(&approval_post));
+    need("camera tag", mods::hook::add_pre<SyncCameraTag>(&camera_tag_pre));
     need("order", mods::hook::add_pre<SyncOrder>(&order_pre));
     need("title", mods::hook::add_pre<SyncTitle>(&message_pre));
     need("text", mods::hook::add_pre<SyncText>(&message_pre));
@@ -5722,7 +5745,7 @@ void ActorSync::shutdown() {
     mods::hook::uninstall<SyncPush>(); mods::hook::uninstall<SyncShock>(); mods::hook::uninstall<SyncSenses>();
     mods::hook::uninstall<SyncReget>(); mods::hook::uninstall<SyncShooting>(); mods::hook::uninstall<SyncArrowBlast>();
     mods::hook::uninstall<SyncTableDrop>(); mods::hook::uninstall<SyncItemDrop>(); mods::hook::uninstall<SyncDirectDrop>();
-    mods::hook::uninstall<SyncSimpleDrop>(); mods::hook::uninstall<SyncItemTaken>(); mods::hook::uninstall<SyncApproval>(); mods::hook::uninstall<SyncNextStage>(); mods::hook::uninstall<SyncTitle>(); mods::hook::uninstall<SyncText>(); mods::hook::uninstall<SyncQuake>(); mods::hook::uninstall<SyncOrder>(); mods::hook::uninstall<SyncSwitch>(); mods::hook::uninstall<SyncSkipper>(); mods::hook::uninstall<SyncSceneEnd>(); mods::hook::uninstall<SyncFastCreate>();
+    mods::hook::uninstall<SyncSimpleDrop>(); mods::hook::uninstall<SyncItemTaken>(); mods::hook::uninstall<SyncApproval>(); mods::hook::uninstall<SyncCameraTag>(); mods::hook::uninstall<SyncNextStage>(); mods::hook::uninstall<SyncTitle>(); mods::hook::uninstall<SyncText>(); mods::hook::uninstall<SyncQuake>(); mods::hook::uninstall<SyncOrder>(); mods::hook::uninstall<SyncSwitch>(); mods::hook::uninstall<SyncSkipper>(); mods::hook::uninstall<SyncSceneEnd>(); mods::hook::uninstall<SyncFastCreate>();
     mods::hook::uninstall<SyncRemove>(); mods::hook::uninstall<SyncRemoveId>(); mods::hook::uninstall<SyncBgmStart>(); mods::hook::uninstall<SyncBgmStop>(); mods::hook::uninstall<SyncBgmStatus>();
     mods::hook::uninstall<SyncSubStart>(); mods::hook::uninstall<SyncSubStop>(); mods::hook::uninstall<SyncSubStatus>();
     impl_->ready = false;
