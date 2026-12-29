@@ -155,6 +155,7 @@
 #include "d/actor/d_a_fr.h"
 #include "d/actor/d_a_hozelda.h"
 #include "d/actor/d_a_itembase.h"
+#include "d/d_a_item_static.h"
 #include "d/actor/d_a_ni.h"
 #include "d/actor/d_a_npc.h"
 #include "d/actor/d_a_npc2.h"
@@ -5070,6 +5071,16 @@ namespace s954 { using T = e_bi_class; constexpr Part all[] = {
 namespace s955 { using T = e_bi_class; constexpr Part all[] = {
     K(Hit, cc_cyl), K(Hit, at_sph),
 }; }
+namespace s956 { using T = daItem_c; constexpr Part all[] = {
+    B(fopAc_ac_c, carryType, s7), B(daItemBase_c, mpBtkAnm, s491), F(field_0x92c), F(field_0x92e), S(mItemScale, s2),
+    F(mSwitchNo), F(field_0x940), F(mWaitTimer), F(mDisappearTimer), F(mSimpleExistTimer), F(mFlag), F(mMode),
+    F(mStatus), F(field_0x94b), K(Process, m_item_id), S(field_0x950, s2), F(mSwOnWaitTimer), F(field_0x95d),
+    F(mBoomWindTgTimer), F(field_0x95f), S(mBoomerangMove, s420), S(mLastPos, s2), S(mSparklePos, s2),
+    F(field_0x9bc), F(field_0x9c0), F(field_0x9c1), F(mOriginalItemNo), F(mItemOverridden),
+}; }
+namespace s957 { using T = daItem_c; constexpr Part all[] = {
+    B(daItemBase_c, mCcCyl, s493),
+}; }
 
 constexpr ActorFields kActors[] = {
     ACTOR(fpcNm_Obj_Swpush5_e, Thing, daObjSw5_c, s8, none, 187),
@@ -5577,6 +5588,7 @@ constexpr ActorFields kActors[] = {
     ACTOR(fpcNm_OBJ_HB_e, Thing, obj_hb_class, s952, s953, 373),
     ACTOR(fpcNm_E_BI_e, Enemy, e_bi_class, s954, s955, 469),
     ACTOR(fpcNm_NPC_DF_e, Person, npc_df_class, none, none, 0),
+    ACTOR(fpcNm_ITEM_e, Off, daItem_c, s956, s957, 423),
 };
 
 }  // namespace
