@@ -90,6 +90,7 @@
 #include "d/actor/d_a_cstaF.h"
 #include "d/actor/d_a_tbox2.h"
 #include "d/actor/d_a_kago.h"
+#include "d/actor/d_a_obj_bosswarp.h"
 #include "d/actor/d_a_obj_crope.h"
 #include "d/actor/d_a_obj_pillar.h"
 #include "d/actor/d_a_obj_wchain.h"
@@ -844,7 +845,9 @@ struct ActorSync::Impl {
     uint32_t showEnd{}, handled{}, reloaded{}, joined{}, ask{}, lastSerial{}, heard{}, unloaded{};
     bool leading{}, seated{}, ordering{}, skipping{}, roomGone = true;
     cXyz began{0.0f, 0.0f, 0.0f};
-    LinkView seat{};
+    LinkView seat{}, posed{};
+    uint32_t posedFor{}, roamedAt{};
+    cXyz roamed{0.0f, 0.0f, 0.0f};
     bool moves{};
     cXyz trail{0.0f, 0.0f, 0.0f};
     uint32_t lastScope{};
@@ -1402,7 +1405,10 @@ struct ActorSync::Impl {
             void* a = fopAcM_SearchByID(skipCall.actor);
             const cXyz was = link()->current.pos;
             skipCall.call(a != nullptr ? a : link(), skipCall.parameter);
-            if ((link()->current.pos - was).abs() > 1.0f && !dComIfGp_isEnableNextStage()) { bring(link()->current.pos, link()->shape_angle.y, joined != 0); moves = false; }
+            if ((link()->current.pos - was).abs() > 1.0f && !dComIfGp_isEnableNextStage()) {
+                posed.position = vec(link()->current.pos); posed.shape.y = link()->shape_angle.y;
+                bring(link()->current.pos, link()->shape_angle.y, joined != 0); moves = false;
+            }
             e->mSkipFunc = nullptr; skipCall = {};
         }
         brighten();
@@ -1461,7 +1467,9 @@ struct ActorSync::Impl {
         const bool opened = show.scope == scope && show.room == room && (show.flags & kOpened);
         uint32_t serial = std::max(lastSerial, show.scope == scope ? show.serial : 0);
         for (const auto& [id, p] : peers) if (p.show.scope == scope) serial = std::max(serial, p.show.serial);
-        began = trail = link()->current.pos;
+        trail = link()->current.pos;
+        // Some scenes move him in the very frame they begin.
+        began = roamedAt != 0 && tick - roamedAt <= 2 ? roamed : trail;
         if (joined != 0 && moves) {
             bring(xyz(seat.position), seat.shape.y, false);
             began.set(0.0f, -1.0e6f, 0.0f); moves = false;
@@ -1538,12 +1546,33 @@ struct ActorSync::Impl {
         if (moves) bring(xyz(seat.position), seat.shape.y, true);
         joined = ask = 0; seated = moves = false; absent = still = 0;
     }
+    static bool rides() { auto* l = link(); return l->checkHorseRide() || l->checkBoarRide() || l->checkCanoeRide() || l->checkSpinnerRide(); }
+    // Everyone stands with whoever set the scene off, wherever it takes them.
+    void follow_lead() {
+        if (seat.horse >= 0.0f || rides()) return;
+        cXyz to = xyz(seat.position);
+        if (!under_water(to) && !floor_at(to, to)) return;
+        const cXyz gap = link()->current.pos - to;
+        if (gap.absXZ() > 200.0f || std::fabs(gap.y) > 200.0f) bring(xyz(seat.position), seat.shape.y, true);
+    }
+    // Each game plays Midna's scene after a boss for itself, with every shot and flight set for that one spot.
+    void stand_for_ending(fopAc_ac_c* a) {
+        auto* l = link();
+        if (static_cast<daObjBossWarp_c*>(a)->mAction != daObjBossWarp_c::ACT_ORDER_EVENT || !a->eventInfo.checkCommandDemoAccrpt() || l == nullptr ||
+            leading || posedFor == 0 || posedFor != show.serial || show.scope != scope || show.lead == localHash || !present(show.room) || rides()) return;
+        cXyz to = xyz(posed.position);
+        if (!under_water(to) && !floor_at(to, to)) return;
+        if (perched()) stand_down();
+        l->setPlayerPosAndAngle(&to, posed.shape.y, TRUE);
+        l->mNormalSpeed = 0.0f;
+    }
     void watch_show() {
         const Peer* lead = lead_peer();
         if (lead != nullptr && (lead_gone() || lead->show.serial != show.serial)) lead = nullptr;
         const auto blob = lead != nullptr && !lead->stalled ? lead->blobs.find(lead->play) : decltype(lead->blobs.find(0)){};
         const Blob* shot = lead != nullptr && !lead->stalled && blob != lead->blobs.end() ? &blob->second : nullptr;
         const bool rolling = shot != nullptr && (shot->film.flags & kFilming);
+        if (rolling) { posed = shot->view; posedFor = show.serial; }
         const auto star = byKey.find(show.star);
         auto* actor = star != byKey.end() ? tracked.at(star->second).actor : nullptr;
         const bool vacant = lead_gone();
@@ -1580,7 +1609,7 @@ struct ActorSync::Impl {
         absent = 0; finished = 0; seat = shot->view; moves = shot->film.flags & kMoved; line = shot->film.line;
         if (moves && (!link()->mLinkAcch.ChkGroundHit() || room_of(link()) != seat.room)) {
             bring(xyz(seat.position), seat.shape.y, true);
-        }
+        } else follow_lead();
         auto& c = camera()->mCamera;
         c.Stop(); c.SetTrimSize(shot->film.trim); c.Set(xyz(shot->film.center), xyz(shot->film.eye), shot->film.fovy, shot->film.bank);
         auto* e = dComIfGp_getEvent();
@@ -5231,6 +5260,7 @@ struct ActorSync::Impl {
         }
         separate_fights();
         update_show();
+        if (link() == nullptr) roamedAt = 0; else if (!dComIfGp_event_runCheck()) { roamed = link()->current.pos; roamedAt = tick; }
         tell_text();
         ride_away();
         take_off();
@@ -5315,6 +5345,7 @@ namespace {
 HookAction execute_pre(ModContext*, void* args, void* result, void*) {
     if (sSync == nullptr) return HOOK_CONTINUE;
     auto* a = static_cast<fopAc_ac_c*>(mods::arg<void*>(args, 0));
+    if (a != nullptr && fopAcM_GetName(a) == fpcNm_Obj_BossWarp_e) sSync->stand_for_ending(a);
     const bool runs = sSync->before(a);
     sSync->watch(ActorSync::Impl::kRunning, a);
     if (runs && sSync->active) effects::begin(a);
