@@ -1020,7 +1020,7 @@ void OnlineApp::update() {
                currentStatus.state == net::State::Connected)
             : currentStatus.welcomed);
     game::appearance::set_lobby_active(lobbyActive);
-    game::live_menu::set_enabled(lobbyActive);
+    game::live_menu::set_enabled(lobbyActive && currentStatus.settings.syncWorld);
     game::live_menu::tick();
     game::set_voice_mute_indicator(lobbyActive && kVoiceRuntimeAvailable &&
                                    voice_ != nullptr &&

@@ -32,6 +32,8 @@
 #include "d/actor/d_a_arrow.h"
 #include "d/actor/d_a_obj_item.h"
 #include "d/actor/d_a_e_rd.h"
+#include "d/actor/d_a_e_s1.h"
+#include "d/actor/d_a_e_warpappear.h"
 #include "d/actor/d_a_e_rdy.h"
 #include "d/actor/d_a_e_yc.h"
 #include "d/actor/d_a_e_rdb.h"
@@ -913,6 +915,7 @@ struct ActorSync::Impl {
     int hitDepth{};
     bool playingMark{};
     uint32_t swallowed{}, arrived{};
+    int beastsOut{};
     uint64_t statBytes{}, statPackets{}, statRestored{}, statPredicted{}, statHits{};
 
     [[nodiscard]] bool in_scope(const Peer& p) const { return p.silent < kPeerTimeout && p.scope == scope && scope != 0; }
@@ -1308,7 +1311,37 @@ struct ActorSync::Impl {
         return (show.flags & kPlaying) && show.lead != localHash && !leading && show.scope == scope && (show.room < 0 || room < 0 || show.room == room);
     }
     bool in_own_event(const Tracked& t) {
-        return (t.schema->kind == 3 && being_swallowed()) || (on_bird(t) && carried_off()) || (t.schema->kind == 1 && !is_fight(t) && in_scene(1, t.actor));
+        return (t.schema->kind == 3 && being_swallowed()) || (on_bird(t) && carried_off()) || (t.schema->kind == 1 && !is_fight(t) && in_scene(1, t.actor)) ||
+            (portal_of(t.actor) != nullptr && portal_of(t.actor)->demo_mode != 0);
+    }
+    static constexpr int kArriving = 20, kReleased = 20, kBridgePortal = 0x35;
+    static const e_warpappear_class* portal_of(const fopAc_ac_c* a) {
+        return fopAcM_GetName(const_cast<fopAc_ac_c*>(a)) == fpcNm_E_WAP_e ? reinterpret_cast<const e_warpappear_class*>(a) : nullptr;
+    }
+    static const e_s1_class* beast_of(const Tracked& t) {
+        return t.schema != nullptr && fopAcM_GetName(t.actor) == fpcNm_E_S1_e ? reinterpret_cast<const e_s1_class*>(t.actor) : nullptr;
+    }
+    // Shadow beasts cannot be touched until a portal's scene lets them go, and it only does so in its own game.
+    void release_beasts(const fopAc_ac_c* a) {
+        const auto* portal = portal_of(a);
+        if (portal == nullptr || portal->demo_mode == 0 || !active || !any_peer()) return;
+        for (auto& [ptr, t] : tracked)
+            if (const auto* beast = beast_of(t); beast != nullptr && beast->mAction == kArriving && beast->mMode == kReleased) take_one(t);
+    }
+    // With the beasts already out, a portal still waiting here would pull them back in.
+    bool portal_late(fopAc_ac_c* a) {
+        const auto* portal = portal_of(a);
+        if (portal == nullptr) return false;
+        const bool out = portal->demo_mode == 0 && portal->arg0 != kBridgePortal && active && any_peer() &&
+            std::ranges::any_of(tracked, [&](const auto& e) {
+                const auto* beast = beast_of(e.second);
+                if (beast == nullptr || separate(e.second) || e.second.owner == localId || room_of(e.second.actor) != room_of(a)) return false;
+                const Record* r = record_of(e.second);
+                return r != nullptr && r->ran && beast->mAction != kArriving; });
+        beastsOut = out ? beastsOut + 1 : 0;
+        if (beastsOut < 10) return false;
+        beastsOut = 0; fopAcM_delete(a);
+        return true;
     }
     const Peer* lead_peer() const {
         for (const auto& [id, p] : peers) if (id_hash(id) == show.lead && in_scope(p)) return &p;
@@ -4035,6 +4068,7 @@ struct ActorSync::Impl {
     bool before(fopAc_ac_c* a) {
         run = {}; release = {}; sTurn = -1; person = {a};
         linkRunning = false;
+        if (portal_late(a)) return false;
         unveil(a);
         if (linkFreeze > 0 && a == dComIfGp_getPlayer(0) && !dComIfGp_event_runCheck()) return false;
         if (a == dComIfGp_getPlayer(0)) { if (hold_link()) return false; link_begins(); }
@@ -4502,6 +4536,7 @@ struct ActorSync::Impl {
         a->current.angle.y = a->shape_angle.y;
     }
     void after(fopAc_ac_c* a) {
+        release_beasts(a);
         keep_area(a);
         veil(a);
         poe_ran(a);
