@@ -676,6 +676,8 @@ struct Tracked {
     uint16_t setId = 0xFFFF;
     bool fresh{}, seam{};
     cXyz ease{0.0f, 0.0f, 0.0f};
+    float pace{};
+    int trail = -1;
     s16 turn{};
     uint64_t key{};
     fopAc_ac_c* actor{};
@@ -2426,11 +2428,38 @@ struct ActorSync::Impl {
 
     static void ease(Tracked& t) {
         if (t.ease.abs() < 1.0f && std::abs(int(t.turn)) < 0x100) { t.ease.set(0.0f, 0.0f, 0.0f); t.turn = 0; return; }
-        t.ease = t.ease * 0.8f; t.turn = s16(t.turn * 0.8f);
+        // Over a slow connection the gap is long, and closing it faster than he moves would show him going backwards.
+        const float left = t.ease.abs(), most = std::max({t.pace * 0.6f, left * 0.05f, 20.0f});
+        const float keep = left * 0.2f > most ? 1.0f - most / left : 0.8f;
+        t.ease = t.ease * keep; t.turn = s16(t.turn * keep);
         t.actor->current.pos += t.ease; t.actor->old.pos += t.ease;
         t.actor->shape_angle.y = s16(t.actor->shape_angle.y + t.turn);
     }
 
+    // Morpheel's body follows the places his head has been, which each game keeps for itself.
+    static void mend_trail(Tracked& t) {
+        if (fopAcM_GetName(t.actor) != fpcNm_B_OB_e || t.trail < 0) return;
+        auto* b = reinterpret_cast<b_ob_class*>(t.actor);
+        constexpr int kLength = 512, kMask = kLength - 1;
+        const int now = b->field_0x2320 & kMask, last = (t.trail - 1) & kMask, step = (now - t.trail) & kMask;
+        if (step == 0) return;
+        if (step < kLength / 2) {
+            const cXyz from = b->field_0x2324[last], gap = t.actor->current.pos - from;
+            const csXyz turn = b->field_0x3b24[last];
+            for (int i = 0; i < step; ++i) {
+                const float part = float(i + 1) / float(step + 1);
+                const int at = (t.trail + i) & kMask;
+                b->field_0x2324[at] = from + gap * part;
+                b->field_0x3b24[at].x = s16(turn.x + s16(t.actor->current.angle.x - turn.x) * part);
+                b->field_0x3b24[at].y = s16(turn.y + s16(t.actor->current.angle.y - turn.y) * part);
+                b->field_0x3b24[at].z = turn.z;
+            }
+        } else if (t.ease.abs() >= 1.0f) {
+            std::rotate(b->field_0x2324, b->field_0x2324 + (kLength - step), b->field_0x2324 + kLength);
+            std::rotate(b->field_0x3b24, b->field_0x3b24 + (kLength - step), b->field_0x3b24 + kLength);
+        }
+        t.trail = now;
+    }
     static void untie(Tracked& t) {
         if (t.tied == 0 || fopAcM_GetName(t.actor) != fpcNm_E_FM_e) return;
         auto* fm = reinterpret_cast<e_fm_class*>(t.actor);
@@ -4214,9 +4243,10 @@ struct ActorSync::Impl {
                     if (t.seam) {
                         t.seam = false;
                         t.ease = shown - a->current.pos; t.turn = s16(facing - a->shape_angle.y);
-                        if (t.ease.abs() > kEaseLimit) { t.ease.set(0.0f, 0.0f, 0.0f); t.turn = 0; }
+                        if (t.ease.abs() > std::max(kEaseLimit, t.pace * 30.0f)) { t.ease.set(0.0f, 0.0f, 0.0f); t.turn = 0; }
                     }
                     ease(t);
+                    mend_trail(t);
                     tie_chains(t);
                     if (is_statue(a)) { show_statue(a); apply_link(run.saved); sTurn = -1; run = {}; return false; }
                     const bool filmed = r->second.show;
@@ -4464,6 +4494,8 @@ struct ActorSync::Impl {
         if (run.cued) uncue(a);
         if (run.lunged && lunging(a, 3)) swallowed = tick;
         run.actor->ran = !fopAcM_CheckCondition(a, fopAcCnd_NOEXEC_e);
+        if (run.actor->ran) run.actor->pace = std::min((a->current.pos - a->old.pos).abs(), 150.0f);
+        if (run.actor->ran && fopAcM_GetName(a) == fpcNm_B_OB_e) run.actor->trail = reinterpret_cast<b_ob_class*>(a)->field_0x2320;
         run.actor->live = tick;
         if (!run.replica && run.actor->owner == localId && (run.actor->schema->kind == 1 || run.actor->schema->kind == 3) && !fopAcM_IsExecuting(run.actor->pid))
             goneRepeats.emplace_back(8, run.actor->key);
@@ -4986,7 +5018,9 @@ struct ActorSync::Impl {
         t.attacking = attack ? t.attacking + 1 : 0;
         const bool wants = best != nullptr && bestDistance + 150.0f < mine;
         t.nearer = wants ? t.nearer + 1 : 0;
-        if (t.nearer < (away ? 2 : 15)) return;
+        // A slow connection makes every switch show more, so there he has to stay nearer for longer.
+        const int slow = best == nullptr ? 0 : std::clamp((int(tick - peers.at(*best).acked) - 4) * 3, 0, 45);
+        if (t.nearer < (away ? 2 : 15 + slow)) return;
         if (!away) {
             if (attack && t.attacking < 60) return;
             const auto hit = [&](const Tracked& m) { return m.struck != 0 && tick - m.struck < 45; };
