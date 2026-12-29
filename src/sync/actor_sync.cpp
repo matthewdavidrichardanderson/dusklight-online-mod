@@ -61,6 +61,7 @@
 #include "d/actor/d_a_e_gob.h"
 #include "d/actor/d_a_e_th.h"
 #include "d/actor/d_a_e_pm.h"
+#include "d/actor/d_a_obj_sekidoor.h"
 #include "d/actor/d_a_e_hp.h"
 #define ACT_ATTACK ACT_ATTACK_d_a_e_po
 #define ACT_DAMAGE ACT_DAMAGE_d_a_e_po
@@ -938,6 +939,8 @@ struct ActorSync::Impl {
         case fpcNm_B_YO_e: return (parameters >> 16 & 0xFF) != 1 && !dComIfGs_isStageBossEnemy();
         case fpcNm_B_GM_e: return !dComIfGs_isStageBossEnemy();
         case fpcNm_COW_e: return !herding();
+        // The grove's guardians answer the jumps of the player who howled, so everyone solves their own.
+        case fpcNm_OBJ_SEKIZOA_e: case fpcNm_OBJ_SMTILE_e: return false;
         default: return true;
         }
     }
@@ -1327,6 +1330,12 @@ struct ActorSync::Impl {
         if (portal == nullptr || portal->demo_mode == 0 || !active || !any_peer()) return;
         for (auto& [ptr, t] : tracked)
             if (const auto* beast = beast_of(t); beast != nullptr && beast->mAction == kArriving && beast->mMode == kReleased) take_one(t);
+    }
+    // Once the guardians are solved nobody else can howl for them, so their door opens for everyone.
+    void open_grove(fopAc_ac_c* a) const {
+        if (!active || !any_peer() || fopAcM_GetName(a) != fpcNm_OBJ_SEKIDOOR_e || dComIfGp_event_runCheck()) return;
+        auto* door = static_cast<daObj_SekiDoor_c*>(a);
+        if (!door->mOpening && door->getBitSW() != 0xFF && dComIfGs_isSwitch(door->getBitSW(), fopAcM_GetRoomNo(a))) door->open();
     }
     // With the beasts already out, a portal still waiting here would pull them back in.
     bool portal_late(fopAc_ac_c* a) {
@@ -3881,10 +3890,16 @@ struct ActorSync::Impl {
         return kFollow;
     }
 
-    static constexpr uint32_t kCaught = 0x10000;
+    static constexpr uint32_t kCaught = 0x10000, kCalled = 0x20000;
+    // Skull Kid comes to a howl that only the howler's game told him of.
+    static bool called(fopAc_ac_c* a) {
+        if (fopAcM_GetName(a) != fpcNm_E_PM_e) return false;
+        const auto* s = static_cast<const daE_PM_c*>(a);
+        return s->mAppear && s->mAction == 0 && s->mMode == 0;
+    }
     static uint32_t finishing(const Tracked& t) {
         const auto* e = static_cast<const fopEn_enemy_c*>(t.actor);
-        return (e->checkThrowMode(fopEn_enemy_c::fopEn_throwMode_Catch) ? kCaught : 0) | uint16_t(e->mFlags) &
+        return (e->checkThrowMode(fopEn_enemy_c::fopEn_throwMode_Catch) ? kCaught : 0) | (called(t.actor) ? kCalled : 0) | uint16_t(e->mFlags) &
             (fopEn_enemy_c::fopEn_flag_CutDownHit | fopEn_enemy_c::fopEn_flag_WolfBiteDamage |
              fopEn_enemy_c::fopEn_flag_WolfDownStart | fopEn_enemy_c::fopEn_flag_WolfDownPullEnd);
     }
@@ -4069,6 +4084,7 @@ struct ActorSync::Impl {
         run = {}; release = {}; sTurn = -1; person = {a};
         linkRunning = false;
         if (portal_late(a)) return false;
+        open_grove(a);
         unveil(a);
         if (linkFreeze > 0 && a == dComIfGp_getPlayer(0) && !dComIfGp_event_runCheck()) return false;
         if (a == dComIfGp_getPlayer(0)) { if (hold_link()) return false; link_begins(); }
@@ -5056,7 +5072,7 @@ struct ActorSync::Impl {
         });
     }
     void handoff(Tracked& t) {
-        if (t.scene || in_scene(t.schema->kind, t.actor) || (own_show() && in_cast(t)) || bloat_scene(t.actor) > 0 || gives_soul(t.actor)) return;
+        if (t.scene || in_scene(t.schema->kind, t.actor) || (own_show() && in_cast(t)) || bloat_scene(t.actor) > 0 || gives_soul(t.actor) || called(t.actor)) return;
         if (t.schema->kind == 3 && (!leads(t) || swallowing(t.actor) || swallowed != 0 || (local.grip & kGripHook))) return;
         if ((t.schema->kind == 2 && !local.busy) || t.actor == grabbed() || (t.schema->kind == 4 && talking(t.actor))) return;
         if ((t.schema->kind == 2 && boss_scene()) || local.rod == t.key ||

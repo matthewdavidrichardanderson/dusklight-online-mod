@@ -12,6 +12,8 @@
 #include "d/d_resorce.h"
 #include "d/d_com_inf_game.h"
 #include "d/d_path.h"
+#include "d/actor/d_a_obj_gra2.h"
+#include "d/actor/d_a_peru.h"
 
 namespace dusklight_online::sync {
 namespace {
@@ -71,6 +73,12 @@ void restore_ctrl(J3DFrameCtrl& c, const uint8_t* in) {
     c.mStart = read<int16_t>(in + 2); c.mEnd = read<int16_t>(in + 4);
     c.mLoop = read<int16_t>(in + 6);
     c.mRate = read<float>(in + 8); c.mFrame = read<float>(in + 12);
+}
+
+// A face animation the owner started has never been matched to the model here, and drawing it like that crashes.
+template <class A, class M> void bind_face(A* anm, const void* before, M* morf) {
+    if (anm != nullptr && anm != before && morf != nullptr && morf->getModel() != nullptr)
+        anm->searchUpdateMaterialID(&morf->getModel()->getModelData()->getMaterialTable());
 }
 
 void expand(std::span<const Part> parts, uint32_t base, Schema& out) {
@@ -185,6 +193,11 @@ void restore(const Schema& schema, fopAc_ac_c* actor, std::span<const uint8_t> s
              const ActorIdOf& idOf) {
     if (state.size() != schema.packedSize) return;
     auto* base = reinterpret_cast<uint8_t*>(actor);
+    auto* cat = fopAcM_GetName(actor) == fpcNm_PERU_e ? static_cast<daPeru_c*>(actor) : nullptr;
+    auto* goron = fopAcM_GetName(actor) == fpcNm_OBJ_GRA_e ? static_cast<daObj_GrA_c*>(actor) : nullptr;
+    const void* btp = cat ? cat->mBtpAnm.getBtpAnm() : goron ? goron->mBtp.getBtpAnm() : nullptr;
+    const void* btk = cat ? cat->mBtkAnm.getBtkAnm() : nullptr;
+    const void* brk = cat ? cat->mBrkAnm.getBrkAnm() : nullptr;
     for (const Field& f : schema.fields) {
         uint8_t* to = base + f.offset;
         const uint8_t* from = state.data() + f.packed;
@@ -237,6 +250,11 @@ void restore(const Schema& schema, fopAc_ac_c* actor, std::span<const uint8_t> s
         default: break;
         }
     }
+    if (cat != nullptr) {
+        bind_face(cat->mBtpAnm.getBtpAnm(), btp, cat->mpMorf[0]);
+        bind_face(cat->mBtkAnm.getBtkAnm(), btk, cat->mpMorf[0]);
+        bind_face(cat->mBrkAnm.getBrkAnm(), brk, cat->mpMorf[0]);
+    } else if (goron != nullptr) bind_face(goron->mBtp.getBtpAnm(), btp, goron->mpModelMorf);
 }
 
 template <class M> void pose_model(M* m, const fopAc_ac_c* actor) {
