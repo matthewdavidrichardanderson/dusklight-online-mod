@@ -7,6 +7,13 @@ namespace dusklight_online::game {
 // Apply the visual and actor side effects of a permanent collectible bit.
 void repair_remote_tbox_collectible(int stage, int flag, bool newlySet, bool animate = true);
 void update_remote_tbox_animations(bool active);
+
+// The heart or small key this player is being shown right now. The source is its saved item bit, or
+// kTboxPickup and its chest bit.
+inline constexpr int kTboxPickup = 0x100;
+struct Pickup { int source = -1; uint32_t actor{}; };
+Pickup pickup_of(void* giver);
+Pickup pickup_in_progress(int source);
 void repair_remote_memory_item_collectible(int stage, int flag);
 
 // Apply actor-side state latched before a remotely received switch changed.

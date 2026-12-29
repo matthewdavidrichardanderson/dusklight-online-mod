@@ -88,6 +88,35 @@ void* judge_life(void* actor, void* data) {
     return life->getSaveBitNo() == *static_cast<int*>(data) ? actor : nullptr;
 }
 
+// Whoever is reading the text of an item finishes it; removing it would leave that scene without an end.
+bool being_taken(daObjLife_c* life) {
+    return life->chkStatus(daObjLife_c::STATUS_ORDER_GET_DEMO_e) || life->chkStatus(daObjLife_c::STATUS_GET_DEMO_e);
+}
+bool being_taken(daKey_c* key) {
+    return key->chkStatus(daKey_c::STATUS_ORDER_GET_DEMO_e) || key->chkStatus(daKey_c::STATUS_GET_DEMO_e);
+}
+
+struct PickupSearch { Pickup found; fpc_ProcID giver; int source; };
+void* judge_pickup(void* actor, void* data) {
+    if (actor == nullptr) return nullptr;
+    auto& search = *static_cast<PickupSearch*>(data);
+    int source = -1;
+    fpc_ProcID item = fpcM_ERROR_PROCESS_ID_e;
+    if (fopAcM_GetName(actor) == fpcNm_Obj_LifeContainer_e) {
+        auto* life = static_cast<daObjLife_c*>(actor);
+        const int bit = life->getSaveBitNo() - dSv_info_c::MEMORY_ITEM;
+        if (!being_taken(life) || bit < 0 || bit >= dSv_info_c::DAN_ITEM) return nullptr;
+        source = bit; item = life->mItemId;
+    } else if (fopAcM_GetName(actor) == fpcNm_Obj_SmallKey_e) {
+        auto* key = static_cast<daKey_c*>(actor);
+        if (!being_taken(key) || key->getSaveBitNo() >= 64) return nullptr;
+        source = kTboxPickup | key->getSaveBitNo(); item = key->mItemId;
+    }
+    if (source < 0 || (search.source >= 0 ? source != search.source : item != search.giver)) return nullptr;
+    search.found = {source, fopAcM_GetID(actor)};
+    return actor;
+}
+
 void* judge_item(void* actor, void* data) {
     if (actor == nullptr || fopAcM_GetName(actor) != fpcNm_ITEM_e) return nullptr;
     auto* item = static_cast<daItem_c*>(actor);
@@ -639,6 +668,7 @@ void repair_tbox_visual(int flag, bool animate = false) {
 bool repair_key_visual(int flag) {
     auto* key = static_cast<daKey_c*>(fopAcIt_Judge(judge_key, &flag));
     if (key == nullptr) return false;
+    if (being_taken(key)) return true;
     dTres_c::offStatus(flag, 1);
     fopAcM_delete(key);
     return true;
@@ -654,6 +684,7 @@ bool repair_drop_visual(int flag) {
 bool repair_life_visual(int globalBit) {
     auto* life = static_cast<daObjLife_c*>(fopAcIt_Judge(judge_life, &globalBit));
     if (life == nullptr) return false;
+    if (being_taken(life)) return true;
     fopAcM_delete(life);
     return true;
 }
@@ -661,6 +692,7 @@ bool repair_life_visual(int globalBit) {
 bool repair_item_visual(int flag) {
     auto* item = static_cast<daItem_c*>(fopAcIt_Judge(judge_item, &flag));
     if (item == nullptr) return false;
+    if (item->checkFlag(daItem_c::FLAG_INIT_GET_ITEM_e)) return true;
     fopAcM_delete(item);
     return true;
 }
@@ -668,6 +700,7 @@ bool repair_item_visual(int flag) {
 bool repair_sword_visual(int globalBit) {
     auto* sword = static_cast<daObjSword_c*>(fopAcIt_Judge(judge_sword, &globalBit));
     if (sword == nullptr) return false;
+    if (sword->mStatus != 0) return true;
     fopAcM_delete(sword);
     return true;
 }
@@ -678,6 +711,19 @@ int current_stage_table() {
 }
 
 }  // namespace
+
+Pickup pickup_of(void* giver) {
+    if (giver == nullptr) return {};
+    PickupSearch search{{}, fopAcM_GetID(giver), -1};
+    fopAcIt_Judge(judge_pickup, &search);
+    return search.found;
+}
+Pickup pickup_in_progress(int source) {
+    if (source < 0) return {};
+    PickupSearch search{{}, fpcM_ERROR_PROCESS_ID_e, source};
+    fopAcIt_Judge(judge_pickup, &search);
+    return search.found;
+}
 
 void repair_remote_tbox_collectible(int stage, int flag, bool newlySet, bool animate) {
     if (!newlySet || stage != current_stage_table()) return;

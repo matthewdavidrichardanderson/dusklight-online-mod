@@ -79,6 +79,9 @@ public:
     void notify_local_light_drop_num(int area, int previous, int value);
     void notify_local_dark_clear(int level);
     void notify_local_max_life(int previous, int value);
+    [[nodiscard]] bool take_local_pickup(void* giver);
+    [[nodiscard]] bool tear_counted() const;
+    void name_pickup(nlohmann::json& message, bool tbox);
     [[nodiscard]] bool should_suppress_local_bottle_source(uint8_t sourceItem) const;
     void notify_local_bottle_slots(int previous, int value, uint8_t sourceItem);
     void notify_local_rupees(int previous, int value);
@@ -180,6 +183,11 @@ private:
     std::set<uint8_t> completedBottleSources_;
     bool bottleSourcesComplete_ = false;
     std::map<std::string, bool> appliedTearEvents_;
+    [[nodiscard]] bool counts_pickup(int stage, int source);
+    [[nodiscard]] bool accept_remote_pickup(const nlohmann::json& message);
+    std::map<int, std::chrono::steady_clock::time_point> countedPickups_;
+    int givenStage_ = -1, givenSource_ = -1;
+    uint32_t coveredPickup_ = 0;
     std::string lastError_;
     uint32_t progressionTicks_ = 0;
     uint32_t presenceTicks_ = 0;

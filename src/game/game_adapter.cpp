@@ -140,6 +140,7 @@ DEFINE_HOOK(&fpcLnIt_Queue, SafeLineQueueHook);
 DEFINE_HOOK(&fpcDt_ToQueue, DeleteTagRepairHook);
 DEFINE_HOOK(&JPABaseEmitter::deleteAllParticle, NullParticleDeleteHook);
 DEFINE_HOOK(&item_func_POU_SPIRIT, PoePickupHook);
+DEFINE_HOOK(&execItemGet, ItemGivenHook);
 DEFINE_HOOK_SYMBOL("toggleAutoSave", void(bool), ToggleAutoSaveHook);
 
 namespace {
@@ -1514,6 +1515,11 @@ HookAction light_drop_num_set_pre(ModContext*, void* args, void*, void*) {
     const int area = mods::arg<u8>(args, 1);
     const bool active = drops == &g_dComIfG_gameInfo.info.getPlayer().getLightDrop() &&
                         area >= 0 && area < 4;
+    if (active && sActiveAdapter != nullptr && !sActiveAdapter->applying_remote() &&
+        mods::arg<u8>(args, 2) == drops->getLightDropNum(static_cast<u8>(area)) + 1 && sActiveAdapter->tear_counted()) {
+        sLightDropPreviousCounts.push_back(-1);
+        return HOOK_SKIP_ORIGINAL;
+    }
     sLightDropPreviousCounts.push_back(active ? drops->getLightDropNum(static_cast<u8>(area)) : -1);
     return HOOK_CONTINUE;
 }
@@ -1709,6 +1715,7 @@ void meter_move_key_post(ModContext*, void*, void*, void*) {
         {"type", "key_num"}, {"stage", pending.stage}, {"count", count},
     };
     if (count > pending.previous && king_gives_key()) message["king"] = true;
+    if (count > pending.previous) sActiveAdapter->name_pickup(message, true);
     sActiveAdapter->publish_local(message);
 }
 
@@ -1932,6 +1939,10 @@ HookAction player_item_first_on_pre(ModContext*, void* args, void*, void*) {
     return HOOK_CONTINUE;
 }
 
+HookAction item_given_pre(ModContext*, void* args, void*, void*) {
+    return sActiveAdapter == nullptr || sActiveAdapter->take_local_pickup(mods::arg<fopAc_ac_c*>(args, 2))
+        ? HOOK_CONTINUE : HOOK_SKIP_ORIGINAL;
+}
 HookAction poe_pickup_pre(ModContext*, void*, void*, void*) {
     sPoePickupPrevious.push_back(dComIfGs_getPohSpiritNum());
     return HOOK_CONTINUE;
@@ -2533,6 +2544,7 @@ void GameAdapter::notify_local_light_drop_num(int area, int previous, int value)
         std::chrono::steady_clock::now() - lastLocalTboxAt_ <= std::chrono::seconds(2)) {
         light["tear_stage"] = lastLocalTboxStage_;
         light["tear_flag"] = lastLocalTboxFlag_;
+        static_cast<void>(counts_pickup(lastLocalTboxStage_, kTboxPickup | lastLocalTboxFlag_));
     }
     lastLocalTboxStage_ = -1;
     lastLocalTboxFlag_ = -1;
@@ -2561,10 +2573,61 @@ void GameAdapter::notify_local_max_life(int previous, int value) {
         randomizer_active() ||
         value <= previous) return;
     if (++localPermanentSequence_ == 0) ++localPermanentSequence_;
-    publish_local({
+    nlohmann::json message = {
         {"type", "max_life_update"}, {"previous_value", previous}, {"value", value},
         {"event_sequence", localPermanentSequence_},
-    });
+    };
+    name_pickup(message, false);
+    publish_local(std::move(message));
+}
+
+// Two players can hold the same heart, key or tear at once. Whoever is given it first shares it, and it
+// counts once for everyone. Later pickups count again, so a reloaded save never misses out.
+bool GameAdapter::counts_pickup(int stage, int source) {
+    const auto now = std::chrono::steady_clock::now();
+    const auto [it, added] = countedPickups_.try_emplace(stage << 10 | source, now);
+    if (!added && now - it->second < std::chrono::seconds(10)) return false;
+    it->second = now;
+    return true;
+}
+
+bool GameAdapter::tear_counted() const {
+    const auto now = std::chrono::steady_clock::now();
+    if (lastLocalTboxStage_ < 0 || lastLocalTboxFlag_ < 0 || now - lastLocalTboxAt_ > std::chrono::seconds(2)) return false;
+    const auto it = countedPickups_.find(lastLocalTboxStage_ << 10 | kTboxPickup | lastLocalTboxFlag_);
+    return it != countedPickups_.end() && now - it->second < std::chrono::seconds(10);
+}
+
+bool GameAdapter::take_local_pickup(void* giver) {
+    if (applyingRemote_ || randomizer_active()) return true;
+    givenStage_ = givenSource_ = -1;
+    const int stage = current_stage_table();
+    const Pickup pickup = pickup_of(giver);
+    if (pickup.source < 0 || !valid_stage(stage)) return true;
+    if (std::exchange(coveredPickup_, 0) == pickup.actor) return false;
+    static_cast<void>(counts_pickup(stage, pickup.source));
+    givenStage_ = stage;
+    givenSource_ = pickup.source;
+    if (pickup.source & kTboxPickup)
+        publish_local({{"type", "tbox_bit"}, {"stage", stage}, {"flag", pickup.source & ~kTboxPickup}});
+    else
+        observe_local_memory_item(stage, pickup.source);
+    return true;
+}
+
+void GameAdapter::name_pickup(nlohmann::json& message, bool tbox) {
+    if (givenSource_ < 0 || tbox != ((givenSource_ & kTboxPickup) != 0)) return;
+    message["pickup_stage"] = std::exchange(givenStage_, -1);
+    message["pickup_source"] = std::exchange(givenSource_, -1);
+}
+
+bool GameAdapter::accept_remote_pickup(const nlohmann::json& message) {
+    const int stage = message.value("pickup_stage", -1), source = message.value("pickup_source", -1);
+    if (!valid_stage(stage) || source < 0 || source >= kTboxPickup + 64) return true;
+    if (!counts_pickup(stage, source)) return false;
+    if (stage == current_stage_table())
+        if (const Pickup mine = pickup_in_progress(source); mine.source >= 0) coveredPickup_ = mine.actor;
+    return true;
 }
 
 bool GameAdapter::should_suppress_local_bottle_source(uint8_t sourceItem) const {
@@ -2650,6 +2713,7 @@ ModResult GameAdapter::initialize_hooks(ModError* error) {
         mods::hook::add_pre<SafeLineQueueHook>(&safe_line_queue_pre) != MOD_OK ||
         mods::hook::add_pre<DeleteTagRepairHook>(&delete_tag_repair_pre) != MOD_OK ||
         mods::hook::add_pre<NullParticleDeleteHook>(&null_particle_delete_pre) != MOD_OK ||
+        mods::hook::add_pre<ItemGivenHook>(&item_given_pre) != MOD_OK ||
         mods::hook::add_pre<PoePickupHook>(&poe_pickup_pre) != MOD_OK ||
         mods::hook::add_post<PoePickupHook>(&poe_pickup_post) != MOD_OK ||
         mods::hook::add_post<EventBitOnHook>(&event_bit_on_post) != MOD_OK ||
@@ -2809,6 +2873,7 @@ void GameAdapter::shutdown_hooks() {
     sMemorySwitchWasSetStack.clear();
     sMemorySwitchWasSetOffStack.clear();
     sItemFirstWasOwnedStack.clear();
+    mods::hook::uninstall<ItemGivenHook>();
     mods::hook::uninstall<PoePickupHook>();
     sPoePickupPrevious.clear();
     sItemFirstWasOwnedOffStack.clear();
@@ -2998,6 +3063,8 @@ void GameAdapter::clear_replaced_save_progression_state() {
     // or apply an old story mutation after the new file becomes active.
     observedMemoryItems_.clear();
     completedRandomizerChecks_.clear();
+    countedPickups_.clear();
+    coveredPickup_ = 0;
     sKingKeyShared = false;
     deferredFaronInbound_.clear();
     deferredSwitches_.clear();
@@ -4352,6 +4419,10 @@ bool GameAdapter::engine_stage_ready() const {
 bool GameAdapter::allow_stage_unready(const RoutedMessage& message) const {
     // Keys used while his scene still plays here must not be counted after the one it gives.
     if (king_gives_key() && message.payload.value("type", std::string()) == "key_num") return true;
+    // Someone else was given the key whose text is still open here, so it has to count before that closes.
+    if (message.payload.value("type", std::string()) == "key_num" && dComIfGp_getStageStagInfo() != nullptr &&
+        message.payload.value("pickup_stage", -1) == current_stage_table() &&
+        pickup_in_progress(message.payload.value("pickup_source", -2)).source >= 0) return true;
     return fpcM_SearchByName(fpcNm_TITLE_e) != nullptr &&
            message.payload.value("type", std::string()) == "save_snapshot" &&
            message.payload.value("manual_sync", false) &&
@@ -6143,6 +6214,7 @@ ApplyResult GameAdapter::consume_progression(const RoutedMessage& routed) {
             // travels as an absolute decrease so doors stay synchronized.
             return ApplyResult::IgnoredByPolicy;
         }
+        if (!accept_remote_pickup(message)) return ApplyResult::IgnoredByPolicy;
         dComIfGs_setKeyNum(stage, static_cast<u8>(count));
         if (sWorldSyncEnabled && message.value("king", false)) sKingKeyShared = true;
         return ApplyResult::Applied;
@@ -6160,9 +6232,11 @@ ApplyResult GameAdapter::consume_progression(const RoutedMessage& routed) {
         int merged = std::max(current, count);
         if (previous >= 0 && previous <= 0xFF && tearStage >= 0 && tearFlag >= 0 &&
             count == previous + 1) {
+            const bool counts = !valid_stage(tearStage) || tearFlag >= 64 ||
+                                counts_pickup(tearStage, kTboxPickup | tearFlag);
             std::ostringstream key;
             key << routed.peerId << ':' << area << ':' << tearStage << ':' << tearFlag;
-            if (appliedTearEvents_.emplace(key.str(), true).second &&
+            if (appliedTearEvents_.emplace(key.str(), true).second && counts &&
                 current > previous && current < 0xFF) {
                 merged = current + 1;
             }
@@ -6204,9 +6278,10 @@ ApplyResult GameAdapter::consume_progression(const RoutedMessage& routed) {
         if (sequence != 0 && !newPickup) {
             return ApplyResult::IgnoredByPolicy;
         }
+        if (!accept_remote_pickup(message)) return ApplyResult::IgnoredByPolicy;
         const int pending = dComIfGp_getItemMaxLifeCount();
         const int projected = std::clamp<int>(dComIfGs_getMaxLife() + pending, 15, 100);
-        if (pending != 0 && value == projected) {
+        if (pending != 0 && value == projected && !message.contains("pickup_source")) {
             pendingMaxLifePublicationToSuppress_ = static_cast<uint8_t>(value);
             return ApplyResult::IgnoredByPolicy;
         }
