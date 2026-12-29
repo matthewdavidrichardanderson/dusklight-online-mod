@@ -513,6 +513,9 @@ void remote_link_pvp_target_hit(fopAc_ac_c* remoteLinkActor, fopAc_ac_c* attackA
 void bomb_arrow_pvp_hit_post(ModContext*, void* args, void*, void*) {
     auto* arrow = mods::arg<daArrow_c*>(args, 0);
     if (arrow == nullptr || !arrow->checkBombArrow()) return;
+    // The arrow's own hit would leave the target invincible when the shared blast arrives.
+    if (sWorldSyncEnabled && arrow->field_0x943 == 0 && arrow->field_0x945 == 0 &&
+        !sync::separate_fight(fopAcM_GetRoomNo(arrow))) return;
     // Bomb arrows suppress the target hit callback; their own hit callback
     // still runs, so forward remote-player impacts through the usual PvP path.
     remote_link_pvp_target_hit(mods::arg<fopAc_ac_c*>(args, 2), arrow,

@@ -130,7 +130,7 @@ void create_copy(const std::pair<std::string, int32_t>& key, Copy& copy) {
 }
 
 void remove_copy(Copy& copy) {
-    if (daNbomb_c* bomb = find_bomb(copy.pid); bomb != nullptr && !copy.exploded) bomb->deleteBombAndEffect();
+    if (daNbomb_c* bomb = find_bomb(copy.pid); bomb != nullptr && !exploding(bomb)) bomb->deleteBombAndEffect();
 }
 
 int near_flower(void* actor, void* data) {
@@ -141,10 +141,14 @@ int near_flower(void* actor, void* data) {
     return 0;
 }
 
-HookAction bomb_execute_pre(ModContext*, void* args, void*, void*) {
+HookAction bomb_execute_pre(ModContext*, void* args, void* result, void*) {
     auto* bomb = mods::arg<daNbomb_c*>(args, 0);
     const auto id = sCopyIds.find(fopAcM_GetID(bomb));
     if (id == sCopyIds.end()) return HOOK_CONTINUE;
+    if (daAlink_getAlinkActorClass() == nullptr) {
+        if (result != nullptr) *static_cast<int*>(result) = 1;
+        return HOOK_SKIP_ORIGINAL;
+    }
     const auto it = sCopies.find(id->second);
     if (it == sCopies.end()) return HOOK_CONTINUE;
     Copy& copy = it->second;
@@ -152,6 +156,7 @@ HookAction bomb_execute_pre(ModContext*, void* args, void*, void*) {
     if (!copy.ready || exploding(bomb)) return HOOK_CONTINUE;
     place(bomb, copy.packet);
     bomb->mExTime = copy.exploded ? 1 : std::max<int16_t>(copy.packet.exTime, 3);
+    if (copy.exploded) bomb->onStateFlg0(daNbomb_c::FLG0_BOMB_HIT);
     return HOOK_CONTINUE;
 }
 
@@ -307,8 +312,15 @@ void update_bombs() {
         }
         ++it;
     }
-    for (auto it = sCopyIds.begin(); it != sCopyIds.end();)
-        if (!fopAcM_IsExecuting(it->first) && !fpcM_IsCreating(it->first)) it = sCopyIds.erase(it); else ++it;
+    for (auto it = sCopyIds.begin(); it != sCopyIds.end();) {
+        if (!fopAcM_IsExecuting(it->first) && !fpcM_IsCreating(it->first)) { it = sCopyIds.erase(it); continue; }
+        if (daNbomb_c* bomb = find_bomb(it->first); bomb != nullptr) {
+            // Text and scenes on this side must not freeze another player's bomb.
+            fopAcM_OnStatus(bomb, fopAcStts_NOPAUSE_e);
+            if (!sCopies.contains(it->second) && !exploding(bomb)) bomb->deleteBombAndEffect();
+        }
+        ++it;
+    }
 }
 
 bool is_remote_bomb(uint32_t actorId) {
