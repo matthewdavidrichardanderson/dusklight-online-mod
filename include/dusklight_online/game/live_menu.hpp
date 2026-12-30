@@ -12,5 +12,6 @@ void tick();
 // Ends the pause for one call. Does nothing and returns false unless such a menu is up.
 bool lift();
 void lower();
+bool lifted();
 
 }

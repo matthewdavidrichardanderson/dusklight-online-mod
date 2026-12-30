@@ -81,6 +81,8 @@ void lower() {
     sLifted = false;
 }
 
+bool lifted() { return sLifted; }
+
 void set_enabled(bool enabled) { sEnabled = enabled; }
 
 void tick() {

@@ -872,6 +872,7 @@ struct ActorSync::Impl {
     Footing footing{};
     uint32_t poseSent{};
     struct { fopAc_ac_c* actor{}; s16* facing{}; s16 own{}; } person;
+    struct { dEvt_order_c list[8]; s8 count{}, first{}; bool held{}; } orders{};
     const void* riding{};
     int linkFreeze{};
     uint32_t frozenTicks{};
@@ -3940,13 +3941,33 @@ struct ActorSync::Impl {
         if (l == nullptr || !dComIfGp_event_runCheck() || dComIfGp_event_getPt1() != l) return false;
         return dComIfGp_getEvent()->getMode() == dEvt_mode_TALK_e || (l->mProcID == daAlink_c::PROC_METAMORPHOSE && l->field_0x3198 != 0);
     }
-    // An enemy someone else runs keeps moving behind this player's menus.
-    bool goes_on(const fopAc_ac_c* a) const {
+    static bool animal(fopAc_ac_c* a) {
+        switch (fopAcM_GetName(a)) {
+        case fpcNm_COW_e: case fpcNm_PERU_e: case fpcNm_NI_e: case fpcNm_SQ_e: case fpcNm_NPC_SQ_e:
+        case fpcNm_DO_e: case fpcNm_NPC_NE_e: case fpcNm_FR_e: return true;
+        default: return false;
+        }
+    }
+    // What someone else runs keeps moving behind this player's menus.
+    bool goes_on(fopAc_ac_c* a) const {
         const auto it = tracked.find(a);
         if (!active || it == tracked.end() || it->second.schema == nullptr || it->second.owner == localId) return false;
-        if (it->second.schema->kind != 1 && it->second.schema->kind != 3) return false;
+        if (it->second.schema->kind == 2 && (!animal(a) || a == grabbed())) return false;
         const auto p = peers.find(it->second.owner);
         return p != peers.end() && !p->second.view.busy;
+    }
+    // People and animals going on behind a menu run their own script, which must not start a talk or scene here.
+    void hold_orders(const fopAc_ac_c* a) {
+        if (const int kind = tracked.at(a).schema->kind; kind == 1 || kind == 3) return;
+        auto* e = dComIfGp_getEvent();
+        std::copy(std::begin(e->mOrder), std::end(e->mOrder), std::begin(orders.list));
+        orders.count = e->mNum; orders.first = e->mOrderIdx; orders.held = true;
+    }
+    void unhold_orders() {
+        if (!std::exchange(orders.held, false)) return;
+        auto* e = dComIfGp_getEvent();
+        std::copy(std::begin(orders.list), std::end(orders.list), std::begin(e->mOrder));
+        e->mNum = orders.count; e->mOrderIdx = orders.first;
     }
     void link_ended() {
         linkRunning = false;
@@ -4144,8 +4165,9 @@ struct ActorSync::Impl {
         if (solitary(t) && local.solo) { t.captured = false; return true; }
         // People keep their own scripts, so talking and their scenes work everywhere; only where they stand is shared.
         if (t.schema->kind == 4) {
-            if (!local.busy) lineage = Lineage::mine;
-            if (local.busy && !talking(a)) { t.captured = false; t.cutscene = true; return true; }
+            const bool busy = local.busy && !game::live_menu::lifted();
+            if (!busy) lineage = Lineage::mine;
+            if (busy && !talking(a)) { t.captured = false; t.cutscene = true; return true; }
             // A scene that moved him only happened in this game, so nobody is brought along and he is not brought back.
             if (std::exchange(t.cutscene, false) && (a->current.pos - t.stood).abs() >= kEaseLimit) t.placed = true;
             t.stood = a->current.pos;
@@ -4159,7 +4181,7 @@ struct ActorSync::Impl {
             return true;
         }
         const bool thing = t.schema->kind == 2;
-        if (thing && local.busy) {
+        if (thing && local.busy && !game::live_menu::lifted()) {
             if (t.owner == localId) lineage = Lineage::mine;
             // What a boss moves in its own scene still has to move for anyone who walks in during it.
             const bool staged = own_show() || (joined == 0 && boss_scene());
@@ -4170,7 +4192,7 @@ struct ActorSync::Impl {
             if (!follows && (!staged || t.owner != localId)) { t.captured = false; return true; }
         }
         if (is_statue(a)) steer(t);
-        if (thing && t.owner != localId && joined == 0) {
+        if (thing && t.owner != localId && joined == 0 && !game::live_menu::lifted()) {
             bool touched = link() != nullptr && link()->mGrabItemAcKeep.getActor() == a;
             for (auto* c : colliders(t)) {
                 const auto mine = [&](fopAc_ac_c* o) {
@@ -4516,7 +4538,7 @@ struct ActorSync::Impl {
         follow_person(it->second, turned);
     }
     void follow_person(Tracked& t, bool turned) {
-        if (local.busy || local.solo || t.owner == localId) return;
+        if ((local.busy && !game::live_menu::lifted()) || local.solo || t.owner == localId) return;
         const auto p = peers.find(t.owner);
         if (p == peers.end() || p->second.stalled || p->second.view.solo) return;
         const auto blob = p->second.blobs.find(p->second.play);
@@ -5401,7 +5423,7 @@ HookAction execute_pre(ModContext*, void* args, void* result, void*) {
     if (sSync == nullptr) return HOOK_CONTINUE;
     auto* a = static_cast<fopAc_ac_c*>(mods::arg<void*>(args, 0));
     if (a != nullptr && fopAcM_GetName(a) == fpcNm_Obj_BossWarp_e) sSync->stand_for_ending(a);
-    if (sSync->goes_on(a)) game::live_menu::lift();
+    if (sSync->goes_on(a) && game::live_menu::lift()) sSync->hold_orders(a);
     const bool runs = sSync->before(a);
     sSync->watch(ActorSync::Impl::kRunning, a);
     if (runs && sSync->active) effects::begin(a);
@@ -5416,6 +5438,7 @@ void execute_post(ModContext*, void* args, void*, void*) {
     effects::end();
     sSync->watched(ActorSync::Impl::kRunning);
     sSync->after(a);
+    sSync->unhold_orders();
     game::live_menu::lower();
 }
 HookAction draw_pre(ModContext*, void* args, void*, void*) {
