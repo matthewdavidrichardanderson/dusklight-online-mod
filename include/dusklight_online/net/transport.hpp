@@ -54,8 +54,12 @@ struct RoomSettings {
     return effective_remote_collision(settings) && settings.pvp;
 }
 
+[[nodiscard]] inline bool effective_sync_world(const RoomSettings& settings) {
+    return settings.syncFlags && settings.syncWorld;
+}
+
 [[nodiscard]] inline bool effective_sync_bosses(const RoomSettings& settings) {
-    return settings.syncWorld && settings.syncBosses;
+    return effective_sync_world(settings) && settings.syncBosses;
 }
 
 struct DirectHostConfig {

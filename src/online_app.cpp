@@ -846,7 +846,7 @@ void OnlineApp::update() {
         }
         switch (event.kind) {
         case net::EventKind::UdpActorState:
-            if (actors_ != nullptr && transport_.status().settings.syncWorld) actors_->receive(event.peerId, event.actorState);
+            if (actors_ != nullptr && net::effective_sync_world(transport_.status().settings)) actors_->receive(event.peerId, event.actorState);
             break;
         case net::EventKind::UdpVoice:
             if (kVoiceRuntimeAvailable && voice_ != nullptr &&
@@ -1005,7 +1005,7 @@ void OnlineApp::update() {
     }
     if (actors_ != nullptr)
         actors_->end_frame(transport_.local_peer_id(),
-            transport_.status().welcomed && transport_.status().settings.syncWorld ?
+            transport_.status().welcomed && net::effective_sync_world(transport_.status().settings) ?
                 transport_.peer_ids() : std::vector<std::string>{},
             net::effective_sync_bosses(transport_.status().settings),
             game_ != nullptr ? game_->next_pose_sequence() : 0,
@@ -1020,7 +1020,7 @@ void OnlineApp::update() {
                currentStatus.state == net::State::Connected)
             : currentStatus.welcomed);
     game::appearance::set_lobby_active(lobbyActive);
-    game::live_menu::set_enabled(lobbyActive && currentStatus.settings.syncWorld);
+    game::live_menu::set_enabled(lobbyActive && net::effective_sync_world(currentStatus.settings));
     game::live_menu::tick();
     game::set_voice_mute_indicator(lobbyActive && kVoiceRuntimeAvailable &&
                                    voice_ != nullptr &&
@@ -1035,7 +1035,7 @@ void OnlineApp::update() {
     if (game_ != nullptr) {
         const bool remoteModelEnabled = currentStatus.enabled ? currentStatus.settings.dummyModel :
             bool_value(config_.dummyModel, true);
-        const bool syncWorldEnabled = currentStatus.enabled && currentStatus.settings.syncWorld;
+        const bool syncWorldEnabled = currentStatus.enabled && net::effective_sync_world(currentStatus.settings);
         const bool remoteCollisionEnabled = currentStatus.enabled ?
             net::effective_remote_collision(currentStatus.settings) :
             bool_value(config_.dummyModel, true) &&
@@ -1302,7 +1302,7 @@ net::RoomSettings OnlineApp::configured_settings() const {
     settings.dummyModel = bool_value(config_.dummyModel, true);
     settings.syncFlags = bool_value(config_.syncFlags, true);
     settings.saveRecovery = bool_value(config_.saveRecovery, true);
-    settings.syncWorld = bool_value(config_.syncWorld, false);
+    settings.syncWorld = bool_value(config_.syncWorld, false) && settings.syncFlags;
     settings.syncBosses = bool_value(config_.syncBosses, false) && settings.syncWorld;
     settings.remoteCollision = bool_value(config_.remoteCollision, true);
     settings.pvp = bool_value(config_.pvp, true) && settings.remoteCollision;
@@ -2088,8 +2088,8 @@ ModResult OnlineApp::build_settings_tab(ModContext*, UiWindowHandle, UiElementHa
         "<p>Share supported story, item and progression state with the lobby.</p>");
     add_session_toggle(
         left, "Sync World", &OnlineApp::sync_world_get, &OnlineApp::sync_world_set,
-        &OnlineApp::room_setting_locked, &app,
-        "<p>Fight the same enemies as the rest of the lobby.</p>");
+        &OnlineApp::sync_world_setting_locked, &app,
+        "<p>Fight the same enemies as the rest of the lobby. Sync flags must also be enabled.</p>");
     add_session_toggle(
         left, "Sync Bosses", &OnlineApp::sync_bosses_get, &OnlineApp::sync_bosses_set,
         &OnlineApp::sync_bosses_setting_locked, &app,
@@ -3092,10 +3092,16 @@ bool OnlineApp::pvp_setting_locked(ModContext*, void* data) {
     return roomLocked || !collisionEnabled;
 }
 
+bool OnlineApp::sync_world_setting_locked(ModContext*, void* data) {
+    auto& app = *static_cast<OnlineApp*>(data);
+    return room_settings_locked(app.transport_.status(), app.relayHostIntent_) ||
+        !app.displayed_settings().syncFlags;
+}
+
 bool OnlineApp::sync_bosses_setting_locked(ModContext*, void* data) {
     auto& app = *static_cast<OnlineApp*>(data);
     return room_settings_locked(app.transport_.status(), app.relayHostIntent_) ||
-        !app.displayed_settings().syncWorld;
+        !net::effective_sync_world(app.displayed_settings());
 }
 
 void OnlineApp::dummy_model_get(ModContext*, void* data, UiControlValue* value) {
@@ -3117,13 +3123,14 @@ void OnlineApp::dummy_model_set(ModContext*, void* data, const UiControlValue* v
 }
 
 void OnlineApp::sync_world_get(ModContext*, void* data, UiControlValue* value) {
-    value->bool_value = static_cast<OnlineApp*>(data)->displayed_settings().syncWorld;
+    value->bool_value = net::effective_sync_world(
+        static_cast<OnlineApp*>(data)->displayed_settings());
 }
 
 void OnlineApp::sync_world_set(ModContext*, void* data, const UiControlValue* value) {
     auto& app = *static_cast<OnlineApp*>(data);
     const net::Status status = app.transport_.status();
-    if (room_settings_locked(status, app.relayHostIntent_)) return;
+    if (sync_world_setting_locked(mod_ctx, data)) return;
     svc_config->set_bool(mod_ctx, app.config_.syncWorld, value->bool_value);
     if (!value->bool_value) svc_config->set_bool(mod_ctx, app.config_.syncBosses, false);
     if (status.enabled &&
@@ -3165,11 +3172,19 @@ void OnlineApp::sync_flags_set(ModContext*, void* data, const UiControlValue* va
     const net::Status status = app.transport_.status();
     if (room_settings_locked(status, app.relayHostIntent_)) return;
     svc_config->set_bool(mod_ctx, app.config_.syncFlags, value->bool_value);
+    if (!value->bool_value) {
+        svc_config->set_bool(mod_ctx, app.config_.syncWorld, false);
+        svc_config->set_bool(mod_ctx, app.config_.syncBosses, false);
+    }
     if (status.enabled &&
         (status.mode == net::Mode::DirectHost ||
          (net::is_room_mode(status.mode) && status.isOwner))) {
         net::RoomSettings settings = status.settings;
         settings.syncFlags = value->bool_value;
+        if (!settings.syncFlags) {
+            settings.syncWorld = settings.syncBosses = false;
+            app.transport_.publish_sync_bosses(false);
+        }
         app.transport_.publish_room_settings(settings);
     }
 }

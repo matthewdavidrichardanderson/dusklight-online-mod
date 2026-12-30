@@ -301,6 +301,7 @@ public:
     static bool remote_collision_setting_locked(ModContext*, void*);
     static bool pvp_setting_locked(ModContext*, void*);
     static bool zelda_setting_locked(ModContext*, void*);
+    static bool sync_world_setting_locked(ModContext*, void*);
     static bool sync_bosses_setting_locked(ModContext*, void*);
     static void dummy_model_get(ModContext*, void*, UiControlValue*);
     static void dummy_model_set(ModContext*, void*, const UiControlValue*);
