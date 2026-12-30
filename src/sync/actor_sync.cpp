@@ -705,7 +705,7 @@ struct Tracked {
     bool early{};
     uint32_t told{};
     int freeze{};
-    uint32_t live{}, cutNo{}, cutAt{};
+    uint32_t live{};
     bool scene{}, held{}, show{}, filmed{};
     int followed{}, joining{}, lingering{};
     uint32_t changed{}, fought{}, struck{}, striker{};
@@ -809,8 +809,8 @@ struct ActorSync::Impl {
     struct { const Tracked* actor{}; bool on{}; cXyz own, shown; } release;
     int stallordRoom = -1, stallordWait{};
     int settling{}, slow{};
-    uint32_t disarmed{}, reach{}, cutNo{1};
-    int sheathed{}, submerged{};
+    uint32_t disarmed{}, reach{};
+    int submerged{};
     std::array<int, 4> lacking{};
     uint32_t turning{};
     int shielded = -1;
@@ -2551,12 +2551,13 @@ struct ActorSync::Impl {
         const uint32_t last = last_of(t.counted, localHash);
         return std::ranges::any_of(hits, [&](const Outgoing& h) { return h.key == t.key && h.contact.seq > last && h.contact.seq < before; });
     }
+    // The game itself leaves out a blade that only stays on its target, so each touch it reports is a new hit.
+    static bool hits_anew(const Contact& c) { return c.defending && c.attackerKind == kLink && !(c.type & AT_TYPE_HOOKSHOT); }
     bool own_hit(Tracked& t, Contact& c) {
         if (c.attackerKind == kOther) return true;
-        if (same_cut(t, c)) return false;
         Swing& s = t.touched[swing_id(c)];
         const uint32_t swing = tick - frozenTicks;
-        const bool continued = s.last != 0 && swing - s.last <= 2;
+        const bool continued = s.last != 0 && swing - s.last <= 2 && !hits_anew(c);
         s.last = swing;
         if (!c.defending) return true;
         const bool ties = c.attackerKind == kLink && ((c.type & AT_TYPE_HOOKSHOT) || c.view.cut == daPy_py_c::CUT_TYPE_WOLF_JUMP);
@@ -3924,13 +3925,6 @@ struct ActorSync::Impl {
             return e.second.schema != nullptr && fopAcM_GetID(e.second.actor) == reach && e.second.live + 1 < tick; });
         if (still) status.mAtApid = reach; else reach = 0;
     }
-    bool same_cut(Tracked& t, const Contact& c) const {
-        if (c.attackerKind != kLink || !c.defending || sheathed > 1) return false;
-        const uint32_t now = tick - frozenTicks;
-        if (t.cutNo == cutNo) return t.cutAt != now;
-        t.cutNo = cutNo; t.cutAt = now;
-        return false;
-    }
     void link_begins() {
         linkRunning = true; untouched.clear();
         if (const uint32_t id = std::exchange(disarmed, 0); id != 0 && id == fopAcM_GetID(link())) link()->deleteEquipItem(FALSE, TRUE);
@@ -3962,7 +3956,6 @@ struct ActorSync::Impl {
             for (auto& body : l->mTgCyls) { body.OffTgSetBit(); body.ResetTgHit(); }
             if (l->checkWolf()) { l->mAtSph.OffTgSetBit(); l->mAtSph.ResetTgHit(); }
         }
-        if (link()->checkNoResetFlg0(daPy_py_c::FLG0_CUT_AT_FLG)) sheathed = 0; else if (++sheathed == 2) ++cutNo;
         for (auto& [t, flags] : untouched)
             if (const uint32_t now = finishing(*t) & ~flags; now != 0 && (now != kCaught || !held_by_owner(*t))) take(*t);
         untouched.clear();
@@ -4276,19 +4269,21 @@ struct ActorSync::Impl {
             if (p == peers.end()) return true;
             const Contact* knock = nullptr;
             std::vector<Contact> landing;
+            bool fresh = false;
             for (Contact& c : mineHits) {
-                if (c.attackerKind == kOther || misses(t, c) || same_cut(t, c)) continue;
-                // One swing overlaps for several frames; only its first frame is a hit.
+                if (c.attackerKind == kOther || misses(t, c)) continue;
+                // Other weapons overlap for several frames; only the first is a hit.
                 Swing& s = t.touched[swing_id(c)];
                 const uint32_t swing = tick - frozenTicks;
                 const bool continued = s.last != 0 && swing - s.last <= 2;
                 s.last = swing;
-                if (continued) continue;
+                if (continued && !hits_anew(c)) continue;
+                fresh |= !continued;
                 if (!c.defending && c.attackerKind == kLink && knocks(a)) knock = &c;
                 remember(t.key, c); s.seq = c.seq; s.sent = true;
                 landing.push_back(c);
             }
-            if (!landing.empty()) feel(t, landing);
+            if (fresh) feel(t, landing);
             run.replica = true;
             run.keeps = link()->checkNoResetFlg0(daPy_py_c::FLG0_PUSH_PULL_KEEP) != 0;
             auto* door = push_door(a);
