@@ -217,7 +217,7 @@ constexpr float kEaseLimit = 400.0f;
 constexpr float kFloorLimit = 400.0f;
 constexpr int kPeerTimeout = 45;
 constexpr int kClaimDelay = 20;
-constexpr int kFullBuffer = 6, kSpareTicks = 300;
+constexpr int kFullBuffer = 6, kSpareTicks = 90, kRoughTicks = 150;
 constexpr int kSceneLost = 150, kSceneOrphan = 180, kSceneStuck = 900, kSlowRoom = 90;
 constexpr uint32_t kDropRepeat = 60;
 constexpr uint32_t kHitMemory = 90;
@@ -792,7 +792,7 @@ struct Peer {
     int excess{};
     std::map<uint32_t, Blob> blobs;
     std::map<uint32_t, std::unordered_map<uint64_t, std::vector<Contact>>> recovered;
-    int calm{}, gap{}, spare = kFullBuffer;
+    int calm{}, gap{}, rough{}, spare = kFullBuffer;
     std::unordered_map<uint64_t, std::map<uint32_t, State>> receivedStates;
     std::unordered_map<uint64_t, std::map<uint32_t, State>> sentStates;
     std::unordered_map<uint64_t, uint32_t> baseline;
@@ -2692,10 +2692,11 @@ struct ActorSync::Impl {
 
     static void ease(Tracked& t) {
         if (t.ease.abs() < 1.0f && std::abs(int(t.turn)) < 0x100) { t.ease.set(0.0f, 0.0f, 0.0f); t.turn = 0; return; }
-        // Over a slow connection the gap is long, and closing it faster than he moves would show him going backwards.
-        const float left = t.ease.abs(), most = std::max({t.pace * 0.6f, left * 0.05f, 20.0f});
+        // Closing the gap faster than it moves would show it going backwards, also under whoever stands on it.
+        const float least = t.pace > 2.0f || moving_floor(t.actor, 0) != nullptr ? 1.0f : 5.0f;
+        const float left = t.ease.abs(), most = std::max({t.pace * 0.6f, left * 0.05f, least});
         const float keep = left * 0.2f > most ? 1.0f - most / left : 0.8f;
-        t.ease = t.ease * keep; t.turn = s16(t.turn * keep);
+        t.ease = t.ease * keep; t.turn = s16(t.turn * std::min(keep, 0.85f));
         t.actor->current.pos += t.ease; t.actor->old.pos += t.ease;
         t.actor->shape_angle.y = s16(t.actor->shape_angle.y + t.turn);
     }
@@ -4418,7 +4419,7 @@ struct ActorSync::Impl {
             if (staged && p != peers.end() && !p->second.view.busy) take(t);
             if (chest_is(a, daTbox2_c::ACTION_OPEN_DEMO_e)) take(t);
             const bool follows = joined != 0 && p != peers.end() && id_hash(p->first) == show.lead;
-            if (!follows && (!staged || t.owner != localId)) { t.captured = false; return true; }
+            if (!follows && (!staged || t.owner != localId)) { t.captured = false; t.seam |= footing.floor == t.key; return true; }
         }
         if (is_statue(a)) steer(t);
         if (thing && t.owner != localId && joined == 0 && !game::live_menu::lifted()) {
@@ -5184,9 +5185,11 @@ struct ActorSync::Impl {
             if (!p.playing) { p.playing = true; p.play = p.latest > uint32_t(p.delay) ? p.latest - p.delay : p.latest; continue; }
             p.stalled = p.play >= p.latest;
             if (p.stalled) { ++p.gap; p.excess = 0; continue; }
-            // A long silence is a player loading, which more buffer would not have covered.
+            // One hiccup passes by itself. A long silence is a player loading, which more buffer would not have covered.
+            p.rough = std::max(p.rough - 1, 0);
             if (const int gap = std::exchange(p.gap, 0); gap > 0 && gap <= kFullBuffer) {
-                p.delay = std::min(p.delay + gap, kFullBuffer); p.calm = 0; p.spare = kFullBuffer;
+                if (p.rough > 0) p.delay = std::min(p.delay + 1, kFullBuffer);
+                p.rough = kRoughTicks; p.calm = 0; p.spare = kFullBuffer;
             }
             ++p.play;
             const int lead = int(p.latest - p.play);
