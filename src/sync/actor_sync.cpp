@@ -99,6 +99,7 @@
 #include "d/actor/d_a_obj_wchain.h"
 #include "d/actor/d_a_obj_geyser.h"
 #include "d/actor/d_a_obj_lv3Water.h"
+#include "d/actor/d_a_obj_brg.h"
 #include "d/actor/d_a_obj_rotBridge.h"
 #include "d/actor/d_a_obj_bemos.h"
 #include "d/actor/d_a_obj_rstair.h"
@@ -3828,6 +3829,13 @@ struct ActorSync::Impl {
             pillar->mShake = daPillar_c::SHAKE_CRASH;
     }
     void mend(fopAc_ac_c* a) const {
+        // A rope bridge works out its sag once, when it is first seen; without that it hangs straight.
+        if (fopAcM_GetName(a) == fpcNm_OBJ_BRG_e) {
+            auto* bridge = static_cast<obj_brg_class*>(a);
+            constexpr int kSetup = 2, kHanging = 3;
+            if (bridge->field_0xaf1c == kHanging && bridge->mBr[1].field_0x0e0 == 0.0f) bridge->field_0xaf1c = kSetup;
+            return;
+        }
         const auto lost = [&](const void* o) { return o == nullptr || !tracked.contains(o); };
         if (fopAcM_GetName(a) == fpcNm_E_MK_e) {
             auto* mk = reinterpret_cast<e_mk_class*>(a);
