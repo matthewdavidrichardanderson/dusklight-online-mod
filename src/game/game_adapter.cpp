@@ -16,6 +16,7 @@
 #include "dusklight_online/sync/actor_sync.hpp"
 #include "dusklight_online/game/collectible_visual_bridge.hpp"
 #include "dusklight_online/game/floor_switch_bridge.hpp"
+#include "dusklight_online/game/flag_hush.hpp"
 #include "dusklight_online/game/live_menu.hpp"
 #include "dusklight_online/game/local_pose.hpp"
 #include "dusklight_online/game/local_event_visibility.hpp"
@@ -357,6 +358,7 @@ daAlink_c* sSyntheticDamagePlayer = nullptr;
 dCcD_GObjInf* sSyntheticDamageObject = nullptr;
 cXyz* sSyntheticDamageVector = nullptr;
 bool sWorldSyncEnabled = false;
+bool sFlagsHushed = false;
 bool sKingKeyShared = false;
 bool king_gives_key() {
     if (!sWorldSyncEnabled || !dComIfGp_event_runCheck()) return false;
@@ -1454,7 +1456,7 @@ int stage_for_bits(dSv_memBit_c* bits) {
 }
 
 void event_bit_on_post(ModContext*, void* args, void*, void*) {
-    if (sActiveAdapter == nullptr || sActiveAdapter->applying_remote()) return;
+    if (sFlagsHushed || sActiveAdapter == nullptr || sActiveAdapter->applying_remote()) return;
     if (mods::arg<dSv_event_c*>(args, 0) != &g_dComIfG_gameInfo.info.getEvent()) return;
     const uint16_t flag = mods::arg<uint16_t>(args, 1);
     sActiveAdapter->notify_local_event_bit(flag);
@@ -1477,7 +1479,7 @@ void event_bit_on_post(ModContext*, void* args, void*, void*) {
 }
 
 void event_bit_off_post(ModContext*, void* args, void*, void*) {
-    if (sActiveAdapter == nullptr || sActiveAdapter->applying_remote()) return;
+    if (sFlagsHushed || sActiveAdapter == nullptr || sActiveAdapter->applying_remote()) return;
     if (mods::arg<dSv_event_c*>(args, 0) != &g_dComIfG_gameInfo.info.getEvent()) return;
     const uint16_t flag = mods::arg<uint16_t>(args, 1);
     if (!is_unsynced_event_bit(flag))
@@ -3489,6 +3491,7 @@ bool GameAdapter::expecting_manual_sync_reply(std::string_view peerId,
              awaitingManualSyncRequestId_ == requestId));
 }
 
+void hush_flags(bool on) { sFlagsHushed = on; }
 bool GameAdapter::applying_remote() const { return applyingRemote_; }
 
 void GameAdapter::maybe_queue_progression_switch_prompt(std::string_view peerId,

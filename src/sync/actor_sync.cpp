@@ -104,6 +104,10 @@
 #include "d/actor/d_a_obj_rstair.h"
 #include "d/actor/d_a_obj_msima.h"
 #include "d/actor/d_a_obj_pdoor.h"
+#include "d/actor/d_a_obj_carry.h"
+#include "d/actor/d_a_swLBall.h"
+#include "d/actor/d_a_e_zh.h"
+#include "d/actor/d_a_e_hz.h"
 #include "d/actor/d_a_obj_lv8Lift.h"
 #include "d/actor/d_a_obj_lv8OptiLift.h"
 #include "d/actor/d_a_obj_lv8KekkaiTrap.h"
@@ -135,6 +139,7 @@
 #include "m_Do/m_Do_mtx.h"
 
 #include "dusklight_online/game/bomb_bridge.hpp"
+#include "dusklight_online/game/flag_hush.hpp"
 #include "dusklight_online/game/live_menu.hpp"
 #include "d/d_bomb.h"
 #include "dusklight_online/logging.hpp"
@@ -167,6 +172,7 @@ DEFINE_HOOK(&daE_VA_c::offSwordShield, SyncSwordOpen);
 DEFINE_HOOK(&at_power_check, SyncPowerCheck);
 DEFINE_HOOK(&dPa_control_c::setHitMark, SyncHitMark);
 DEFINE_HOOK(&daAlink_c::setThrowDamage, SyncThrowDamage);
+DEFINE_HOOK(&daAlink_c::onFrollCrashFlg, SyncRollCrash);
 DEFINE_HOOK(&daAlink_c::onWolfEnemyBiteAll, SyncBite);
 DEFINE_HOOK(&daPy_py_c::setPlayerDamage, SyncPlayerDamage);
 DEFINE_HOOK(&daAlink_c::checkCutJumpCancelTurn, SyncJumpCut);
@@ -202,7 +208,7 @@ DEFINE_HOOK(&Z2SeqMgr::changeBgmStatus, SyncBgmStatus);
 DEFINE_HOOK(&Z2SeqMgr::changeSubBgmStatus, SyncSubStatus);
 
 constexpr uint8_t kPacketMagic = 0xA7;
-constexpr uint8_t kVersion = 33;
+constexpr uint8_t kVersion = 34;
 constexpr int kPresent = 30, kJoin = 60, kLinger = 150;
 constexpr size_t kFragmentBytes = 1000;
 constexpr int kKeepAlive = 30;
@@ -455,6 +461,20 @@ uint8_t grip() {
     }
     return g;
 }
+// Coming back from a fall asks for the usual layout of a place, a door may ask for the same one by its number.
+uint32_t place_hash() {
+    const char* name = dComIfGp_getStartStageName();
+    if (name == nullptr) return 0;
+    static std::string last;
+    static int room, asked, point;
+    static uint32_t hash;
+    const int r = dComIfGp_getStartStageRoomNo(), l = dComIfGp_getStartStageLayer(), p = dComIfGp_getStartStagePoint();
+    if (link() != nullptr && last == name && room == r && asked == l && point == p) return hash;
+    last = name; room = r; asked = l; point = p;
+    int layer = l;
+    for (int i = 0; i < 64 && layer >= 0; ++i) if (dComIfG_play_c::getLayerNo_common(name, i, -1) == l) layer = -1;
+    return hash = id_hash(last + "/" + std::to_string(layer));
+}
 LinkView capture_link() {
     LinkView v{};
     const auto* l = link();
@@ -699,7 +719,7 @@ struct Tracked {
     int attacking{};
     int gone{};
     uint8_t tied{};
-    uint32_t tripped{};
+    uint32_t tripped{}, flung{};
     State state;
     bool captured{}, ran{}, destroyed{}, known{}, alone{};
     bool early{};
@@ -751,6 +771,7 @@ struct Peer {
     uint32_t lit{};
     Entries entered{};
     uint64_t rooms{};
+    uint8_t sols{};
     std::map<uint8_t, uint64_t> switches;
     Show show{};
     uint32_t showEnd{}, ask{};
@@ -865,6 +886,12 @@ struct ActorSync::Impl {
     struct Missing { Kin kin{}; uint32_t heard{}; int wait{}; };
     std::map<uint64_t, Missing> missing;
     std::map<uint32_t, uint64_t> summoned;
+    // Two bits each: which Sols exist in this game, which are in this Link's hands, and which were just taken back.
+    uint8_t sols{};
+    uint32_t solGone[2]{};
+    std::unordered_set<uint32_t> solMade, solDropped;
+    struct { bool on{}; uint8_t places[2]{}; uint32_t mode{}; } solCall;
+    s32* handsAwake{};
     std::deque<Landed> landed;
     LinkView local{};
     Reins reins{};
@@ -974,8 +1001,7 @@ struct ActorSync::Impl {
         const int room = p->room_no;
         if (room < 0 || room > 63) return 1;
         stallordParams = p->base.parameters & ~0xFFu; stallordRoom = room;
-        const char* name = dComIfGp_getStartStageName();
-        const uint32_t here = id_hash(std::string(name ? name : "") + "/" + std::to_string(dComIfGp_getStartStageLayer()));
+        const uint32_t here = place_hash();
         for (const auto& [id, peer] : peers) {
             const auto bits = peer.switches.find(uint8_t(room));
             if (active && bosses() && peer.silent < kPeerTimeout && peer.scope == here && bits != peer.switches.end() && (bits->second >> 6 & 1)) {
@@ -1284,10 +1310,7 @@ struct ActorSync::Impl {
         if (dr->arg0 == 0xFF && dComIfGs_isZoneSwitch(0, fopAcM_GetRoomNo(a)) && !fpcM_IsCreating(a->parentActorID) &&
             fopAcM_SearchByName(fpcNm_L7ODR_e) == nullptr) dr->arg0 = 0;
     }
-    uint32_t here() const {
-        const char* name = dComIfGp_getStartStageName();
-        return name == nullptr ? 0 : id_hash(std::string(name) + "/" + std::to_string(dComIfGp_getStartStageLayer()));
-    }
+    static uint32_t here() { return place_hash(); }
     static bool paused() { return dComIfGp_isPauseFlag() || dScnPly_c::isPause() || dComIfA_PauseCheck(); }
     static bool present(int room) { return link() == nullptr || room < 0 || room_of(link()) == room; }
     bool in_cast(const Tracked& t) const {
@@ -1763,9 +1786,149 @@ struct ActorSync::Impl {
         dComIfGs_onZoneSwitch(0, room_of(t.actor)); fopAcM_delete(t.actor);
         return false;
     }
+    static int sol(const fopAc_ac_c* a) {
+        if (a == nullptr || fopAcM_GetName(const_cast<fopAc_ac_c*>(a)) != fpcNm_Obj_Carry_e) return -1;
+        const int type = static_cast<const daObjCarry_c*>(a)->mType;
+        return type == daObjCarry_c::TYPE_BALL_S ? 0 : type == daObjCarry_c::TYPE_BALL_S_2 ? 1 : -1;
+    }
+    bool sol_elsewhere(int which) const {
+        return active && std::ranges::any_of(peers, [&](const auto& e) { return e.second.sols >> which & 1; });
+    }
+    // The save keeps the room each Sol is in, and a copy that comes or goes must not change it.
+    void begin_sol(uint32_t mode, bool carried) {
+        if (solCall.on) return;
+        auto& restart = g_dComIfG_gameInfo.info.getRestart();
+        const uint8_t* flags = g_dComIfG_gameInfo.info.getEvent().mEvent;
+        solCall = {true, {flags[0x26], flags[0x27]}, restart.mLastMode};
+        if (carried) restart.mLastMode = mode;
+        game::hush_flags(true);
+    }
+    void end_sol() {
+        if (!solCall.on) return;
+        solCall.on = false;
+        uint8_t* flags = g_dComIfG_gameInfo.info.getEvent().mEvent;
+        flags[0x26] = solCall.places[0]; flags[0x27] = solCall.places[1];
+        g_dComIfG_gameInfo.info.getRestart().mLastMode = solCall.mode;
+        game::hush_flags(false);
+    }
+    void sol_leaves(const fopAc_ac_c* a) {
+        const int which = sol(a);
+        if (which < 0) return;
+        const bool dropped = solDropped.erase(fopAcM_GetID(a)) != 0;
+        if (const auto it = tracked.find(a); !dropped && it != tracked.end() && it->second.destroyed && it->second.owner == localId) solGone[which] = tick;
+        if (dropped || sol_elsewhere(which)) begin_sol(0, false);
+    }
+    void keep_sols() {
+        uint8_t now = 0;
+        for (const auto& [ptr, t] : tracked) if (const int which = sol(t.actor); which >= 0 && !t.destroyed)
+            now |= (1 << which) | (t.actor == grabbed() ? 4 << which : 0);
+        for (int i = 0; i < 2; ++i) if (solGone[i] != 0 && tick - solGone[i] < 90) now |= 16 << i;
+        // Between two places nobody has it in hand for a moment, yet it is still on its way.
+        if (link() != nullptr && (now != 0 || tick - arrived > 60)) sols = now;
+        if (!active || link() == nullptr) return;
+        for (auto& [ptr, t] : tracked) {
+            const int which = sol(t.actor);
+            if (which < 0 || t.destroyed || t.actor == grabbed() || dComIfGp_event_runCheck()) continue;
+            const bool gone = std::ranges::any_of(peers, [&](const auto& e) {
+                const Peer& p = e.second;
+                return (p.scope != scope && (p.sols >> which & 4)) || (in_scope(p) && (p.sols >> which & 16)); });
+            if (gone && solDropped.insert(t.pid).second) fopAcM_delete(t.actor);
+        }
+    }
+    // Which balls a socket or a hand works with, as a set of their types.
+    static uint32_t fixture(const Tracked& t) {
+        if (t.schema == nullptr) return 0;
+        constexpr uint32_t sols = 1u << daObjCarry_c::TYPE_BALL_S | 1u << daObjCarry_c::TYPE_BALL_S_2;
+        switch (fopAcM_GetName(t.actor)) {
+        case fpcNm_SwLBall_e: case fpcNm_Obj_SwBallB_e: return sols;
+        case fpcNm_SwBall_e: case fpcNm_Obj_SwBallA_e: return 1u << daObjCarry_c::TYPE_LV8_BALL;
+        case fpcNm_E_ZH_e: {
+            const uint32_t params = t.born.base.parameters, light = params >> 8 & 0xFF;
+            if ((params & 0xFF) == 2) return 0;
+            return light == 16 ? 1u << daObjCarry_c::TYPE_BALL_S : light == 17 ? 1u << daObjCarry_c::TYPE_BALL_S_2 : 0;
+        }
+        default: return 0;
+        }
+    }
+    // Sockets and hands run on the screen of whoever runs the ball next to them, never on two at once.
+    void match_fixtures() {
+        if (!active || !any_peer()) return;
+        for (auto& [ptr, t] : tracked) {
+            const uint32_t balls = fixture(t);
+            if (balls == 0 || t.owner == localId || t.destroyed || separate(t)) continue;
+            if (const auto p = peers.find(t.owner); p != peers.end() && in_scope(p->second) && p->second.view.busy) continue;
+            float mine = 1e9f, theirs = 1e9f;
+            for (const auto& [other, b] : tracked) {
+                if (fopAcM_GetName(b.actor) != fpcNm_Obj_Carry_e || b.destroyed || b.owner.empty()) continue;
+                const int type = static_cast<const daObjCarry_c*>(b.actor)->mType;
+                if (type < 0 || type > 31 || !(balls >> type & 1)) continue;
+                float& nearest = b.owner == localId ? mine : theirs;
+                nearest = std::min(nearest, b.actor->current.pos.abs(t.actor->current.pos));
+            }
+            if (mine + 40.0f < theirs) take_one(t);
+        }
+    }
+    daObjCarry_c* ball_of(const Tracked& hand) const {
+        const uint32_t balls = fixture(hand);
+        for (const auto& [ptr, b] : tracked)
+            if (const int which = b.destroyed ? -1 : sol(b.actor); which >= 0 && (balls >> static_cast<const daObjCarry_c*>(b.actor)->mType & 1)) return static_cast<daObjCarry_c*>(b.actor);
+        return nullptr;
+    }
+    // Its ball can leave with another player, which never happens in the normal game.
+    void check_fixture(const Tracked& t) const {
+        const auto gone = [](fpc_ProcID id) { return id != fpcM_ERROR_PROCESS_ID_e && fopAcM_SearchByID(id) == nullptr; };
+        if (fopAcM_GetName(t.actor) == fpcNm_SwLBall_e) {
+            auto* socket = static_cast<daSwLBall_c*>(t.actor);
+            for (int i = 0; i < 2; ++i) if (gone(socket->mProcIds[i])) { socket->mProcIds[i] = fpcM_ERROR_PROCESS_ID_e; socket->mIsPulled[i] = 0; }
+        } else if (fopAcM_GetName(t.actor) == fpcNm_E_ZH_e) {
+            constexpr int kOpenStart = 3, kFlyDelete = 8;
+            auto* hand = static_cast<daE_ZH_c*>(t.actor);
+            if (hand->mActionMode == kOpenStart && hand->mMoveMode > 0 && ball_of(t) == nullptr) hand->setActionMode(kFlyDelete, 0);
+        }
+    }
+    void show_fixture(Tracked& t) {
+        std::vector<Contact> hitsHere;
+        take_contacts(t, true, hitsHere);
+        t.contacts.clear();
+        const auto p = peers.find(t.owner);
+        if (p == peers.end()) return;
+        t.captured = true;
+        for (Contact& c : hitsHere) {
+            if (!c.defending || c.attackerKind == kOther || misses(t, c)) continue;
+            Swing& s = t.touched[swing_id(c)];
+            const uint32_t now = tick - frozenTicks;
+            const bool continued = s.last != 0 && now - s.last <= 2;
+            s.last = now;
+            if (continued && !hits_anew(c)) continue;
+            remember(t.key, c); s.seq = c.seq; s.sent = true;
+        }
+        const auto blob = p->second.blobs.find(p->second.play);
+        if (blob != p->second.blobs.end())
+            if (const auto r = blob->second.records.find(t.key); r != blob->second.records.end() && r->second.state.size() == t.schema->packedSize) {
+                load(*t.schema, t.actor, r->second.state, [this](uint64_t k) { return id_of(k); });
+                t.counted = r->second.counted;
+                ++statRestored;
+            }
+        if (fopAcM_GetName(t.actor) != fpcNm_E_ZH_e) return;
+        auto* hand = static_cast<daE_ZH_c*>(t.actor);
+        constexpr int kBallWait = 2;
+        hand->mS_Ball = ball_of(t);
+        // A hand at a door only shows once a Sol has come close, which each game notes for itself.
+        if (hand->arg0 == 1 && handsAwake != nullptr && *handsAwake == 0 && (hand->mActionMode != kBallWait || hand->mMoveMode > 1)) *handsAwake = 1;
+        if (hand->field_0x7ae != 0) return;
+        hand->mtx_set(); hand->cc_set();
+    }
     void send_kin(Writer& w, const Peer& p) const {
         const size_t at = w.bytes.size(); w.put(uint8_t{0});
         if (in_scope(p)) for (const auto& [ptr, t] : tracked) {
+            if (const int which = sol(t.actor); which >= 0) {
+                if (t.owner != localId || !t.captured || (p.sols >> which & 1) || (tick + t.pid) % 15 != 0 || w.bytes[at] == 255) continue;
+                const cXyz position = t.born.base.position; const csXyz angle = t.born.base.angle;
+                w.put(Kin{t.key, 0, fpcNm_Obj_Carry_e, uint32_t(t.born.base.parameters), vec(position), ang(angle), int8_t(room_of(t.actor)),
+                    {t.born.scale.x, t.born.scale.y, t.born.scale.z}});
+                ++w.bytes[at];
+                continue;
+            }
             const bool split = in_pack(t) && (t.born.base.parameters & 0xFF) != 3 && !gives_soul(t.actor);
             if (t.schema == nullptr || (t.schema->kind != 3 && !split) || t.owner != localId || !t.captured || (tick + t.pid) % 15 != 0 || w.bytes[at] == 255) continue;
             if (!has_room(p, t.room)) continue;
@@ -1781,10 +1944,37 @@ struct ActorSync::Impl {
             ++w.bytes[at];
         }
     }
+    bool make_sol(const Kin& kin, uint32_t heard, int& wait) {
+        const int type = uint16_t(kin.angle.z) >> 1 & 0x1F, which = type == daObjCarry_c::TYPE_BALL_S ? 0 : 1;
+        if (type != daObjCarry_c::TYPE_BALL_S && type != daObjCarry_c::TYPE_BALL_S_2) return true;
+        if (tick - heard > 40 || byKey.contains(kin.key) || (sols >> which & 1)) return true;
+        if (++wait < 30 || link() == nullptr || dComIfGp_isEnableNextStage() || dComIfGp_event_runCheck() || kin.room != dComIfGp_roomControl_getStayNo()) return false;
+        const cXyz at = xyz(kin.position); const csXyz turn = ang(kin.angle);
+        const cXyz size(kin.scale[0] * 0.1f, kin.scale[1] * 0.1f, kin.scale[2] * 0.1f);
+        layer_class* before = fpcLy_CurrentLayer();
+        fpcLy_SetCurrentLayer(static_cast<base_process_class*>(link())->layer_tag.layer);
+        const fpc_ProcID made = fopAcM_create(kin.name, kin.params, &at, -1, &turn, &size, -1);
+        fpcLy_SetCurrentLayer(before);
+        if (made != fpcM_ERROR_PROCESS_ID_e) { summoned[made] = kin.key; solMade.insert(made); }
+        wait = -60;
+        return false;
+    }
+    // The game only makes a Sol for the player who walks in with it, so a copy is made as if that were this one.
+    void sol_making(const fopAc_ac_c* a) {
+        if (!solMade.contains(fopAcM_GetID(a))) return;
+        const auto* birth = static_cast<const fopAcM_prm_class*>(fopAcM_GetAppend(const_cast<fopAc_ac_c*>(a)));
+        const int type = birth != nullptr ? uint16_t(birth->base.angle.z) >> 1 & 0x1F : static_cast<const daObjCarry_c*>(a)->mType;
+        begin_sol(type == daObjCarry_c::TYPE_BALL_S ? 0x100000 : 0x80000, true);
+    }
+    void sol_made(fopAc_ac_c* a, int phase) {
+        end_sol();
+        if ((phase == cPhs_COMPLEATE_e || phase == cPhs_ERROR_e) && solMade.erase(fopAcM_GetID(a)) != 0 && phase == cPhs_COMPLEATE_e) fopAcM_cancelCarryNow(a);
+    }
     void make_missing() {
         std::erase_if(missing, [&](auto& e) {
             auto& [kin, heard, wait] = e.second;
             const bool split = kin.name == fpcNm_E_PO_e;
+            if (kin.name == fpcNm_Obj_Carry_e) return make_sol(kin, heard, wait);
             if (tick - heard > 40 || byKey.contains(kin.key) || (!split && (dead.contains(kin.key) || !bosses()))) return true;
             if (++wait < 30 || link() == nullptr || dComIfGp_isEnableNextStage()) return false;
             const auto parent = pidByKey.find(kin.parent);
@@ -2255,7 +2445,7 @@ struct ActorSync::Impl {
         std::erase_if(hits, [&](const Outgoing& h) { return h.key == it->second.key; });
         const bool given = gives_once(it->second.actor) && it->second.destroyed && !local.solo && !separate_room(it->second.born.room_no);
         if (given && dead.emplace(it->second.key, it->second.born.room_no).second) goneRepeats.emplace_back(8, it->second.key);
-        const bool finished = it->second.captured || it->second.alone || (it->second.schema != nullptr && it->second.schema->kind == 2 && it->second.owner == localId);
+        const bool finished = sol(it->second.actor) < 0 && (it->second.captured || it->second.alone || (it->second.schema != nullptr && it->second.schema->kind == 2 && it->second.owner == localId));
         if (it->second.schema != nullptr && it->second.schema->kind != 4 && fopAcM_GetName(it->second.actor) != fpcNm_B_ZANTZ_e && finished && it->second.destroyed)
             dead[it->second.key] = it->second.born.room_no;
         tracked.erase(it);
@@ -3202,13 +3392,38 @@ struct ActorSync::Impl {
         mDoMtx_stack_c::multVec(&l->current.pos, &at);
         if (std::fabs(at.x) < side && at.z > 100.0f && at.z < reach) flags |= fopAc_AttnFlag_CARRY_e;
     }
+    // These floors only notice this game's Link, and leave or sink by whether someone stands on them.
+    void lend_riders(const Tracked& t) const {
+        switch (fopAcM_GetName(t.actor)) {
+        case fpcNm_Obj_Lv8Lift_e: case fpcNm_Obj_Lv8OptiLift_e: case fpcNm_Obj_PDtile_e: case fpcNm_OBJ_MSIMA_e: case fpcNm_B_ZANTS_e: break;
+        default: return;
+        }
+        if (link() == nullptr) return;
+        for (const auto& [id, p] : peers) {
+            if (!in_scope(p) || p.blobs.empty() || p.silent > 30) continue;
+            const Footing& f = p.blobs.rbegin()->second.footing;
+            dBgW* floor = f.floor == t.key ? moving_floor(t.actor, f.part) : nullptr;
+            if (floor != nullptr && floor->m_ride_callback != nullptr) floor->m_ride_callback(floor, t.actor, link());
+        }
+    }
+    static bool on_worm(const fopAc_ac_c* worm, const cXyz& at) {
+        return worm->current.pos.absXZ(at) < 100.0f && std::fabs(worm->current.pos.y - at.y) < 110.0f;
+    }
+    // The tile puts whoever stands on it in its middle and throws them, which is only for the one standing there.
+    void calm_worm(const Tracked& t) const {
+        if (fopAcM_GetName(t.actor) != fpcNm_E_HZ_e) return;
+        auto* worm = static_cast<daE_HZ_c*>(t.actor);
+        worm->mReadyNewAction = false;
+        if (t.flung == 0 || tick - t.flung > 40) worm->mCameraOnTimer = 0;
+    }
     static bool knocks(fopAc_ac_c* a) { return fopAcM_GetName(a) == fpcNm_B_YO_e || fopAcM_GetName(a) == fpcNm_B_GG_e; }
     bool throws_us(s16& angle) const {
         if (run.actor == nullptr) return true;
         auto* a = run.actor->actor;
         if (run.replica) {
-            if ((!run.knocked && fopAcM_GetName(a) != fpcNm_B_ZANTZ_e) || standing_by()) return false;
             const cXyz own = xyz(run.saved.position);
+            if (fopAcM_GetName(a) == fpcNm_E_HZ_e) { if (on_worm(a, own)) run.actor->flung = tick; return on_worm(a, own); }
+            if ((!run.knocked && fopAcM_GetName(a) != fpcNm_B_ZANTZ_e) || standing_by()) return false;
             angle = cLib_targetAngleY(&a->current.pos, &own);
             return true;
         }
@@ -4181,7 +4396,13 @@ struct ActorSync::Impl {
             return true;
         }
         const bool thing = t.schema->kind == 2;
-        if (thing && local.busy && !game::live_menu::lifted()) {
+        if (const uint32_t balls = fixture(t); balls != 0) {
+            const bool held = t.owner.empty() ? std::ranges::any_of(peers, [&](const auto& p) { return in_scope(p.second) && has_room(p.second, t.room); }) : t.owner != localId;
+            if (held) { show_fixture(t); return false; }
+            check_fixture(t);
+        }
+        const bool palace = t.owner == localId && (fixture(t) != 0 || sol(a) >= 0);
+        if (thing && local.busy && !palace && !game::live_menu::lifted()) {
             if (t.owner == localId) lineage = Lineage::mine;
             // What a boss moves in its own scene still has to move for anyone who walks in during it.
             const bool staged = own_show() || (joined == 0 && boss_scene());
@@ -4274,6 +4495,7 @@ struct ActorSync::Impl {
                     if (open(r)) { t.contacts.push_back(r); ++run.late; inject(t, r); }
                 }
             }
+            lend_riders(t);
             static State previous;
             previous.swap(t.state);
             capture(*t.schema, a, [this](uint32_t p) { return key_of(p); }, t.state); t.fresh = true;
@@ -4339,7 +4561,7 @@ struct ActorSync::Impl {
                     t.counted = r->second.counted;
                     t.filmed = r->second.show;
                     ++statRestored;
-                    mend(a); set_ground(a);
+                    mend(a); set_ground(a); calm_worm(t);
                     reveal(a); light_fences(t);
                     const bool bare = riderless(t);
                     if (fopAcM_GetName(a) == fpcNm_B_GND_e) settle_cape(static_cast<b_gnd_class*>(a));
@@ -4747,6 +4969,7 @@ struct ActorSync::Impl {
         const Show onShow = shows ? r.get<Show>() : Show{};
         const uint32_t age = shows ? r.get<uint32_t>() : 0, asks = shows ? r.get<uint32_t>() : 0;
         const bool fyer = r.get<uint8_t>() != 0;
+        const uint8_t theirSols = r.get<uint8_t>();
         std::map<uint64_t, std::vector<std::pair<uint16_t, Value>>> roomsState;
         for (uint8_t n = r.get<uint8_t>(); n > 0 && r.ok; --n) {
             auto& slots = roomsState[r.get<uint64_t>()];
@@ -4770,7 +4993,7 @@ struct ActorSync::Impl {
             for (const auto& [key, slots] : roomsState) for (const auto& [slot, v] : slots)
                 if (v.set != 0 && slot >= kBit && slot < kBit + dSv_info_c::MEMORY_SWITCH + dSv_info_c::DAN_SWITCH) p.bits[slot - kBit] = v.id != 0;
             enter(p.entered, rooms, tick);
-            p.scope = from; p.rooms = rooms; p.switches = std::move(switches);
+            p.scope = from; p.rooms = rooms; p.sols = theirSols; p.switches = std::move(switches);
             p.show = onShow; p.showEnd = age < tick ? tick - age : 0; p.ask = asks; p.fyer = fyer; p.rooms_state = std::move(roomsState);
             p.view = blob.view; p.reins = blob.reins; p.carry = blob.carry;
             if (from == scope && scope != 0) for (const Kin& k : kin) { auto& m = missing[k.key]; m.kin = k; m.heard = tick; }
@@ -5089,6 +5312,7 @@ struct ActorSync::Impl {
         });
     }
     void handoff(Tracked& t) {
+        if (fixture(t) != 0 || sol(t.actor) >= 0) return;
         if (t.scene || in_scene(t.schema->kind, t.actor) || (own_show() && in_cast(t)) || bloat_scene(t.actor) > 0 || gives_soul(t.actor) || called(t.actor)) return;
         if (t.schema->kind == 3 && (!leads(t) || swallowing(t.actor) || swallowed != 0 || (local.grip & kGripHook))) return;
         if ((t.schema->kind == 2 && !local.busy) || t.actor == grabbed() || (t.schema->kind == 4 && talking(t.actor))) return;
@@ -5161,7 +5385,7 @@ struct ActorSync::Impl {
         const bool shows = show.serial != 0 || ask != 0;
         w.put(uint8_t(shows));
         if (shows) { w.put(show); w.put(tick - showEnd); w.put(ask); }
-        w.put(uint8_t(fyer));
+        w.put(uint8_t(fyer)); w.put(sols);
         send_rooms(w, p);
         w.put(poseSent); w.put(local); w.put(uint8_t(reins.boar != 0)); if (reins.boar != 0) w.put(reins);
         w.put(uint8_t(carry.key != 0)); if (carry.key != 0) w.put(carry);
@@ -5278,10 +5502,10 @@ struct ActorSync::Impl {
         for (const auto& c : connected) peers.try_emplace(c);
         const char* name = dComIfGp_getStartStageName();
         const std::string now = name != nullptr && link() != nullptr ? name : "";
-        if (now != stage) { stage = now; separateRooms = aloneRooms = 0; dead.clear(); entered = {}; grants.clear(); missing.clear(); summoned.clear(); repeats.clear(); ownDrops.clear(); newDrops.clear();
+        if (now != stage) { stage = now; separateRooms = aloneRooms = 0; dead.clear(); entered = {}; grants.clear(); missing.clear(); summoned.clear(); solMade.clear(); solDropped.clear(); repeats.clear(); ownDrops.clear(); newDrops.clear();
             dropPids.clear(); seenDrops.clear(); taken.clear(); takenRepeats.clear(); goneRepeats.clear(); for (auto& [peer, p] : peers) p.drops.clear(); }
         const uint32_t was = scope;
-        scope = stage.empty() ? 0 : id_hash(stage + "/" + std::to_string(dComIfGp_getStartStageLayer()));
+        scope = stage.empty() ? 0 : place_hash();
         if (scope != 0) lastScope = scope;
         if (scope != was) { geyserStart = tick; grass::reset(); }
         if (loaded_rooms() == 0 || link() == nullptr) arrived = tick;
@@ -5346,7 +5570,9 @@ struct ActorSync::Impl {
         make_missing();
         match_children();
         clear_leftovers();
+        keep_sols();
         ownership();
+        match_fixtures();
         hear_rooms();
         settle_rooms();
         follow_stallord();
@@ -5524,7 +5750,7 @@ HookAction create_pre(ModContext*, void* args, void*, void*) {
         if (fopAcM_GetName(a) == fpcNm_B_GND_e && sSync->on_foot()) dComIfGs_onSaveDunSwitch(1);
         sSync->created(a);
     }
-    if (sSync != nullptr) { sSync->skip_opening(a); sSync->watch(ActorSync::Impl::kMaking, a); sSync->shield(a, true); }
+    if (sSync != nullptr) { sSync->skip_opening(a); sSync->watch(ActorSync::Impl::kMaking, a); sSync->shield(a, true); sSync->sol_making(a); }
     return HOOK_CONTINUE;
 }
 HookAction remove_pre(ModContext*, void* args, void* result, void*) {
@@ -5545,8 +5771,15 @@ void remove_post(ModContext*, void* args, void* result, void*) {
 void remove_id_post(ModContext*, void* args, void* result, void*) {
     if (sSync != nullptr && result != nullptr && *static_cast<s32*>(result) == 1) sSync->destroyed(mods::arg<fpc_ProcID>(args, 0));
 }
-void create_post(ModContext*, void*, void*, void*) { if (sSync != nullptr) { sSync->shield(nullptr, false); sSync->watched(ActorSync::Impl::kMaking); } }
+void create_post(ModContext*, void* args, void* result, void*) { if (sSync != nullptr) {
+    sSync->sol_made(static_cast<fopAc_ac_c*>(mods::arg<void*>(args, 0)), result != nullptr ? *static_cast<int*>(result) : 0);
+    sSync->shield(nullptr, false); sSync->watched(ActorSync::Impl::kMaking); } }
+HookAction delete_pre(ModContext*, void* args, void*, void*) {
+    if (sSync != nullptr) sSync->sol_leaves(static_cast<fopAc_ac_c*>(mods::arg<void*>(args, 0)));
+    return HOOK_CONTINUE;
+}
 void delete_post(ModContext*, void* args, void* result, void*) {
+    if (sSync != nullptr) sSync->end_sol();
     if (sSync != nullptr && result != nullptr && *static_cast<int*>(result) == 1)
         sSync->deleted(mods::arg<void*>(args, 0));
 }
@@ -5577,6 +5810,7 @@ HookAction throw_pre(ModContext*, void* args, void* result, void*) {
     return HOOK_SKIP_ORIGINAL;
 }
 
+HookAction crash_pre(ModContext*, void*, void*, void*) { return sSync != nullptr && sSync->run.replica ? HOOK_SKIP_ORIGINAL : HOOK_CONTINUE; }
 HookAction bite_pre(ModContext*, void*, void* result, void*) {
     if (sSync == nullptr || (!sSync->run.replica && !sSync->run.swung)) return HOOK_CONTINUE;
     if (result != nullptr) *static_cast<bool*>(result) = false;
@@ -5813,6 +6047,7 @@ bool ActorSync::initialize() {
     find("mAttackNo", "_ZL9mAttackNo", packVars.attacker); find("mRollHp", "_ZL7mRollHp", packVars.health);
     find("mRollCount", "_ZL10mRollCount", packVars.count); find("mRollPlus", "_ZL9mRollPlus", packVars.step);
     find("mRollDemoFlag", "_ZL13mRollDemoFlag", packVars.demo); find("mHaba", "_ZL5mHaba", packVars.width);
+    find("mStartFlag", "_ZL10mStartFlag", impl_->handsAwake);
     const auto need = [&](const char* name, ModResult r) {
         if (r != MOD_OK) { ++failed; log_info(std::string("ActorSync hook failed ") + name); } };
     need("execute", mods::hook::add_pre<SyncExecute>(&execute_pre));
@@ -5828,6 +6063,7 @@ bool ActorSync::initialize() {
     need("sub start", mods::hook::add_pre<SyncSubStart>(&sub_start_pre));
     need("sub stop", mods::hook::add_pre<SyncSubStop>(&sub_stop_pre));
     need("sub status", mods::hook::add_pre<SyncSubStatus>(&sub_status_pre));
+    need("delete start", mods::hook::add_pre<SyncDelete>(&delete_pre));
     need("delete", mods::hook::add_post<SyncDelete>(&delete_post));
     need("hit", mods::hook::add_pre<SyncHitCheck>(&hit_pre));
     need("hit sound", mods::hook::add_pre<SyncHitSound>(&hit_sound_pre));
@@ -5869,6 +6105,7 @@ bool ActorSync::initialize() {
     if (failed != 0) { shutdown(); return false; }
     if (mods::hook::add_post<SyncSky>(&sky_post) != MOD_OK || mods::hook::add_pre<SyncSky>(&sky_pre) != MOD_OK)
         log_info("ActorSync hook failed sky");
+    if (mods::hook::add_pre<SyncRollCrash>(&crash_pre) != MOD_OK) log_info("ActorSync hook failed roll crash");
     if (mods::hook::add_post<SyncSkyMade>(&sky_made_post) != MOD_OK) log_info("ActorSync hook failed sky made");
     if (mods::hook::add_post<SyncKnightHit>(&knight_post) != MOD_OK || mods::hook::add_pre<SyncKnightHit>(&knight_pre) != MOD_OK) log_info("ActorSync hook failed knight");
     if (mods::hook::add_post<SyncSwordOpen>(&sword_post) != MOD_OK || mods::hook::add_pre<SyncSwordOpen>(&sword_pre) != MOD_OK) log_info("ActorSync hook failed sword");
@@ -5886,7 +6123,7 @@ void ActorSync::shutdown() {
     mods::hook::uninstall<SyncDraw>(); mods::hook::uninstall<SyncPersonPlace>(); mods::hook::uninstall<SyncPersonPlaceF>();
     mods::hook::uninstall<SyncExecute>(); mods::hook::uninstall<SyncCreate>(); mods::hook::uninstall<SyncDelete>(); mods::hook::uninstall<SyncSky>(); mods::hook::uninstall<SyncSkyMade>();
     mods::hook::uninstall<SyncHitCheck>(); mods::hook::uninstall<SyncHitSound>(); mods::hook::uninstall<SyncKnightHit>(); mods::hook::uninstall<SyncSwordOpen>(); mods::hook::uninstall<SyncPowerCheck>();
-    mods::hook::uninstall<SyncHitMark>(); mods::hook::uninstall<SyncThrowDamage>(); mods::hook::uninstall<SyncBite>(); mods::hook::uninstall<SyncPlayerDamage>(); mods::hook::uninstall<SyncJumpCut>();
+    mods::hook::uninstall<SyncHitMark>(); mods::hook::uninstall<SyncThrowDamage>(); mods::hook::uninstall<SyncRollCrash>(); mods::hook::uninstall<SyncBite>(); mods::hook::uninstall<SyncPlayerDamage>(); mods::hook::uninstall<SyncJumpCut>();
     mods::hook::uninstall<SyncPush>(); mods::hook::uninstall<SyncShock>(); mods::hook::uninstall<SyncSenses>();
     mods::hook::uninstall<SyncReget>(); mods::hook::uninstall<SyncShooting>(); mods::hook::uninstall<SyncArrowBlast>();
     mods::hook::uninstall<SyncTableDrop>(); mods::hook::uninstall<SyncItemDrop>(); mods::hook::uninstall<SyncDirectDrop>();
