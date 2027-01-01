@@ -2089,11 +2089,11 @@ ModResult OnlineApp::build_settings_tab(ModContext*, UiWindowHandle, UiElementHa
     add_session_toggle(
         left, "Sync World", &OnlineApp::sync_world_get, &OnlineApp::sync_world_set,
         &OnlineApp::sync_world_setting_locked, &app,
-        "<p>Fight the same enemies as the rest of the lobby. Sync flags must also be enabled.</p>");
+        "<p>Share enemies, animals, platforms and other objects, so everyone plays in the same world.</p>");
     add_session_toggle(
         left, "Sync Bosses", &OnlineApp::sync_bosses_get, &OnlineApp::sync_bosses_set,
         &OnlineApp::sync_bosses_setting_locked, &app,
-        "<p>Fight King Bulblin and the bosses and minibosses in dungeons together with the rest of the lobby. Sync World must also be enabled.</p>");
+        "<p>Fight dungeon bosses, minibosses and King Bulblin together, with shared health and cutscenes.</p>");
     add_session_toggle(
         left, "Savewarp protection", &OnlineApp::save_recovery_get,
         &OnlineApp::save_recovery_set, &OnlineApp::room_setting_locked, &app,
