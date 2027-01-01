@@ -313,6 +313,9 @@ void daRemoteLink_c::updateWind(bool presentation) {
         if (presentation) overrideRemoteModelMatrices(mpWindModel);
     }
     if (presentation) return;
+    if (auto* audio = Z2GetAudioMgr())
+        audio->seStartLevel(Z2SE_BOOM_TORNADO, &pos, 0, dComIfGp_getReverb(fopAcM_GetRoomNo(this)),
+                            1.0f, 1.0f, -1.0f, -1.0f, 0);
     constexpr u16 ids[] = {ID_ZI_J_BOOM_KISEKI_A, ID_ZI_J_BOOM_KISEKI_B, ID_ZI_J_SPBOOM_LEAF_A};
     for (size_t i = 0; i < mWindEmitters.size(); ++i) {
         auto& id = mWindEmitters[i];
